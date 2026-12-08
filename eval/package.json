@@ -1,0 +1,9 @@
+{
+  "name": "spellfix-eval",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "dictionary-en": "4.0.0",
+    "nspell": "2.1.5"
+  }
+}

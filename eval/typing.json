@@ -1,0 +1,422 @@
+[
+ {
+  "id": "s01",
+  "source": "synthetic",
+  "tags": [
+   "short",
+   "partial"
+  ],
+  "final": {
+   "text": "can you check why teh build failed? its been red since this morning.",
+   "fixes": [
+    [
+     "teh",
+     "the"
+    ],
+    [
+     "its",
+     "it's"
+    ]
+   ],
+   "optional": []
+  },
+  "snapshots": [
+   {
+    "text": "can you check why teh bu",
+    "fixes": [
+     [
+      "teh",
+      "the"
+     ]
+    ],
+    "optional": [],
+    "partial": "bu"
+   },
+   {
+    "text": "can you check why teh build failed?",
+    "fixes": [
+     [
+      "teh",
+      "the"
+     ]
+    ],
+    "optional": []
+   },
+   {
+    "text": "can you check why teh build failed? its been red sin",
+    "fixes": [
+     [
+      "teh",
+      "the"
+     ],
+     [
+      "its",
+      "it's"
+     ]
+    ],
+    "optional": [],
+    "partial": "sin"
+   },
+   {
+    "text": "can you check why teh build failed? its been red since this morning.",
+    "fixes": [
+     [
+      "teh",
+      "the"
+     ],
+     [
+      "its",
+      "it's"
+     ]
+    ],
+    "optional": []
+   }
+  ]
+ },
+ {
+  "id": "s02",
+  "source": "synthetic",
+  "tags": [
+   "short",
+   "self-fix"
+  ],
+  "final": {
+   "text": "the review from Jev says the migration is unsafe, dont merge it until we have a backup.",
+   "fixes": [
+    [
+     "dont",
+     "don't"
+    ]
+   ],
+   "optional": []
+  },
+  "snapshots": [
+   {
+    "text": "the reivew from Jev",
+    "fixes": [
+     [
+      "reivew",
+      "review"
+     ]
+    ],
+    "optional": []
+   },
+   {
+    "text": "the review from Jev says the migration is unsafe",
+    "fixes": [],
+    "optional": []
+   },
+   {
+    "text": "the review from Jev says the migration is unsafe, dont merge it until ",
+    "fixes": [
+     [
+      "dont",
+      "don't"
+     ]
+    ],
+    "optional": []
+   },
+   {
+    "text": "the review from Jev says the migration is unsafe, dont merge it until we have a backup.",
+    "fixes": [
+     [
+      "dont",
+      "don't"
+     ]
+    ],
+    "optional": []
+   }
+  ]
+ },
+ {
+  "id": "s04",
+  "source": "synthetic",
+  "tags": [
+   "short",
+   "self-fix",
+   "partial"
+  ],
+  "final": {
+   "text": "I'm not sure the cache key is right, it includes the timestamp so it never hits. strip it and add a test that the key is stable acros runs.",
+   "fixes": [
+    [
+     "acros",
+     "across"
+    ]
+   ],
+   "optional": []
+  },
+  "snapshots": [
+   {
+    "text": "im not sure the cache key is right",
+    "fixes": [
+     [
+      "im",
+      "I'm"
+     ]
+    ],
+    "optional": []
+   },
+   {
+    "text": "I'm not sure the cache key is right, it includes the timestamp",
+    "fixes": [],
+    "optional": []
+   },
+   {
+    "text": "I'm not sure the cache key is right, it includes the timestamp so it never hits. strip it and add a te",
+    "fixes": [],
+    "optional": [],
+    "partial": "te"
+   },
+   {
+    "text": "I'm not sure the cache key is right, it includes the timestamp so it never hits. strip it and add a test that the key is stable acros runs.",
+    "fixes": [
+     [
+      "acros",
+      "across"
+     ]
+    ],
+    "optional": []
+   }
+  ]
+ },
+ {
+  "id": "s08",
+  "source": "synthetic",
+  "tags": [
+   "short",
+   "garbled"
+  ],
+  "final": {
+   "text": "hey can yuo chek the ci for mi branch, it says teh lockfile is stale",
+   "fixes": [
+    [
+     "yuo",
+     "you"
+    ],
+    [
+     "chek",
+     "check"
+    ],
+    [
+     "mi",
+     "my"
+    ],
+    [
+     "teh",
+     "the"
+    ]
+   ],
+   "optional": [
+    [
+     "ci",
+     "CI"
+    ]
+   ],
+   "endMaybe": true,
+   "punct": [
+    [
+     "hey can",
+     "hey, can"
+    ]
+   ],
+   "maybe": [
+    [
+     "mi branch, it",
+     "mi branch? it"
+    ]
+   ]
+  },
+  "snapshots": [
+   {
+    "text": "hey can yuo chek",
+    "fixes": [
+     [
+      "yuo",
+      "you"
+     ],
+     [
+      "chek",
+      "check"
+     ]
+    ],
+    "optional": [],
+    "punct": [
+     [
+      "hey can",
+      "hey, can"
+     ]
+    ]
+   },
+   {
+    "text": "hey can yuo chek the ci for mi branch",
+    "fixes": [
+     [
+      "yuo",
+      "you"
+     ],
+     [
+      "chek",
+      "check"
+     ],
+     [
+      "mi",
+      "my"
+     ]
+    ],
+    "optional": [
+     [
+      "ci",
+      "CI"
+     ]
+    ],
+    "punct": [
+     [
+      "hey can",
+      "hey, can"
+     ]
+    ]
+   },
+   {
+    "text": "hey can yuo chek the ci for mi branch, it says teh lockfile is stale",
+    "fixes": [
+     [
+      "yuo",
+      "you"
+     ],
+     [
+      "chek",
+      "check"
+     ],
+     [
+      "mi",
+      "my"
+     ],
+     [
+      "teh",
+      "the"
+     ]
+    ],
+    "optional": [
+     [
+      "ci",
+      "CI"
+     ]
+    ],
+    "punct": [
+     [
+      "hey can",
+      "hey, can"
+     ]
+    ]
+   }
+  ]
+ },
+ {
+  "id": "s09",
+  "source": "synthetic",
+  "tags": [
+   "short",
+   "partial"
+  ],
+  "final": {
+   "text": "the hook shouldnt run on slash commands or on empty prompts, it just adds latency for nothing. add a check at the top of the handler and a test for both cases.",
+   "fixes": [
+    [
+     "shouldnt",
+     "shouldn't"
+    ]
+   ],
+   "optional": []
+  },
+  "snapshots": [
+   {
+    "text": "the hook shoul",
+    "fixes": [],
+    "optional": [],
+    "partial": "shoul"
+   },
+   {
+    "text": "the hook shouldnt run on slash commands",
+    "fixes": [
+     [
+      "shouldnt",
+      "shouldn't"
+     ]
+    ],
+    "optional": []
+   },
+   {
+    "text": "the hook shouldnt run on slash commands or on empty prompts, it just adds latency for nothing.",
+    "fixes": [
+     [
+      "shouldnt",
+      "shouldn't"
+     ]
+    ],
+    "optional": []
+   },
+   {
+    "text": "the hook shouldnt run on slash commands or on empty prompts, it just adds latency for nothing. add a check at the top of the handler and a test for both cases.",
+    "fixes": [
+     [
+      "shouldnt",
+      "shouldn't"
+     ]
+    ],
+    "optional": []
+   }
+  ]
+ },
+ {
+  "id": "s14",
+  "source": "synthetic",
+  "tags": [
+   "short",
+   "self-fix",
+   "slip"
+  ],
+  "final": {
+   "text": "the new build is slower than the old one by 20%. pull the cook logs form both runs and see which step grew.",
+   "fixes": [
+    [
+     "form",
+     "from"
+    ]
+   ],
+   "optional": []
+  },
+  "snapshots": [
+   {
+    "text": "the new build is slower then the old",
+    "fixes": [
+     [
+      "slower then",
+      "slower than"
+     ]
+    ],
+    "optional": []
+   },
+   {
+    "text": "the new build is slower than the old one by 20%. pull the cook logs form both runs",
+    "fixes": [
+     [
+      "form",
+      "from"
+     ]
+    ],
+    "optional": []
+   },
+   {
+    "text": "the new build is slower than the old one by 20%. pull the cook logs form both runs and see which step grew.",
+    "fixes": [
+     [
+      "form",
+      "from"
+     ]
+    ],
+    "optional": []
+   }
+  ]
+ }
+]

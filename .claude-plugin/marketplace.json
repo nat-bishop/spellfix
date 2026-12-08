@@ -1,0 +1,16 @@
+{
+  "name": "spellfix",
+  "owner": {
+    "name": "Nat Bishop",
+    "url": "https://github.com/nat-bishop"
+  },
+  "description": "spellfix: Checks a prompt's spelling and punctuation as you type (Jev first, Haiku when Jev is unsure), highlights typos in the box, and sends the fixed text on Enter",
+  "plugins": [
+    {
+      "name": "spellfix",
+      "source": "./mod",
+      "description": "Checks a prompt's spelling and punctuation as you type (Jev first, Haiku when Jev is unsure), highlights typos in the box, and sends the fixed text on Enter",
+      "version": "0.5.0"
+    }
+  ]
+}

@@ -1,0 +1,1 @@
+{ "name": "spellfix-eval-transport", "version": "0.2.0", "description": "Serves the spellfix eval runner's model calls through $.model.complete from one claude -p" }
