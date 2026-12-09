@@ -10,7 +10,7 @@ export const TIMEOUT_MS = 6000
 // Room for the corrected message (up to 4,000 characters) and some thinking.
 export const MAX_TOKENS = 4096
 
-export const SYSTEM = `You check a message that a software developer is about to send to an AI coding assistant, and fix its spelling mistakes before it is sent.
+const SYSTEM = `You check a message that a software developer is about to send to an AI coding assistant, and fix its spelling mistakes before it is sent.
 
 Fix these:
 - misspelled words, including well-known names: swapped, missing, doubled, extra or wrong letters (teh -> the, wierd -> weird, adress -> address, kuberentes -> kubernetes)
@@ -112,7 +112,7 @@ export function systemFor(memory) {
 
 // Long messages are checked in pieces at once, split where a paragraph or line
 // ends, so a long prompt takes about as long as a short one.
-export const CHUNK_CHARS = 900
+const CHUNK_CHARS = 900
 
 /** `text` cut into contiguous pieces of about CHUNK_CHARS, at line breaks where it can. */
 export function splitForCheck(text, size = CHUNK_CHARS) {
@@ -148,10 +148,7 @@ export function isCheckable(text) {
   return /[A-Za-z]{3,}/.test(trimmed)
 }
 
-/**
- * Reads the model's reply, the corrected message, as one whole-text fix that
- * applyFixes compares word by word with the original; [] if unreadable.
- */
+/** Reads the model's reply, its fixes by word number (as promptFor numbers the words); [] if unreadable. */
 export function parseFixes(reply) {
   const start = reply.indexOf('{')
   const end = reply.lastIndexOf('}')
@@ -165,41 +162,6 @@ export function parseFixes(reply) {
   } catch {
     return []
   }
-}
-
-/** The word-level changes from `text` to `fixed`: [{start, end, right}] over text's characters. */
-function wordChanges(text, fixed) {
-  const a = [...text.matchAll(/\S+/g)]
-  const b = [...fixed.matchAll(/\S+/g)].map(m => m[0])
-  const n = a.length
-  const m = b.length
-  const lcs = Array.from({ length: n + 1 }, () => new Int32Array(m + 1))
-  for (let i = n - 1; i >= 0; i--)
-    for (let j = m - 1; j >= 0; j--)
-      lcs[i][j] = a[i][0] === b[j] ? lcs[i + 1][j + 1] + 1 : Math.max(lcs[i + 1][j], lcs[i][j + 1])
-  const changes = []
-  let i = 0
-  let j = 0
-  while (i < n || j < m) {
-    if (i < n && j < m && a[i][0] === b[j]) {
-      i++
-      j++
-      continue
-    }
-    const i0 = i
-    const j0 = j
-    while ((i < n || j < m) && !(i < n && j < m && a[i][0] === b[j])) {
-      if (j < m && (i >= n || lcs[i][j + 1] >= lcs[i + 1][j])) j++
-      else i++
-    }
-    // An insertion with nothing replaced takes the word before it along.
-    const from = i0 < i ? i0 : Math.max(0, i0 - 1)
-    const to = i0 < i ? i : Math.min(n, i0 + (i0 === 0 ? 1 : 0))
-    const words = [...(i0 === i && i0 > 0 ? [a[i0 - 1][0]] : []), ...b.slice(j0, j), ...(i0 === i && i0 === 0 && n ? [a[0][0]] : [])]
-    if (from >= to) continue
-    changes.push({ start: a[from].index, end: a[to - 1].index + a[to - 1][0].length, right: words.join(' ') })
-  }
-  return changes
 }
 
 // Spans never touched however the model answers: what the user marked as code
@@ -218,9 +180,24 @@ export function protectedRanges(text) {
   return ranges
 }
 
+/** Whether [start, end) overlaps any of `ranges` (each [start, end)). */
+export const overlapsAny = (ranges, start, end) => ranges.some(([a, b]) => start < b && end > a)
+
+/** Whether a change to `wrong` is skipped: it is, or holds, a word or phrase of `ignore`. */
+function leftAlone(ignore) {
+  const keep = ignore.map(w => w.trim().toLowerCase()).filter(Boolean)
+  return wrong => {
+    const lower = wrong.toLowerCase()
+    return keep.some(k => lower === k || ` ${lower} `.includes(` ${k} `))
+  }
+}
+
 function escapeRegex(s) {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
+
+// A word as a fix finds it: not part of a longer word.
+const wordRe = word => new RegExp(`(?<![\\p{L}\\p{N}_'’-])${escapeRegex(word)}(?![\\p{L}\\p{N}_-])`, 'gu')
 
 /**
  * Applies `fixes` to `text`, whole words only and never inside a protected
@@ -229,61 +206,40 @@ function escapeRegex(s) {
  */
 export function applyFixes(text, fixes, ignore = []) {
   const ranges = protectedRanges(text)
-  const isProtected = (start, end) => ranges.some(([a, b]) => start < b && end > a)
-  // A change is skipped when what it replaces is, or holds, a word to leave alone.
-  const keep = ignore.map(w => w.trim().toLowerCase()).filter(Boolean)
-  const skipped = wrong => {
-    const lower = wrong.toLowerCase()
-    return keep.some(k => lower === k || ` ${lower} `.includes(` ${k} `))
-  }
+  const skipped = leftAlone(ignore)
+  // The numbered words, as promptFor counted them.
+  const words = [...text.matchAll(/\S+/g)]
   const edits = []
   const applied = []
   for (const fix of fixes) {
     if (fix.at) {
-      // A fix by word number: the numbered words, as promptFor counted them.
-      const words = [...text.matchAll(/\S+/g)]
+      // A fix by word number.
       const first = words[fix.at.n - 1]
       const lastWord = words[fix.at.n - 1 + fix.at.count - 1]
       if (!first || !lastWord) continue
       const start = first.index
       const end = lastWord.index + lastWord[0].length
       const wrong = text.slice(start, end)
-      if (wrong === fix.right || skipped(wrong) || isProtected(start, end) || edits.some(e => start < e.end && end > e.start)) continue
+      if (wrong === fix.right || skipped(wrong) || overlapsAny(ranges, start, end) || edits.some(e => start < e.end && end > e.start)) continue
       edits.push({ start, end, right: fix.right })
       applied.push({ wrong, right: fix.right })
       continue
     }
-    if (fix.whole) {
-      // A corrected whole message: each changed run of words is its own edit.
-      for (const c of wordChanges(text, fix.right)) {
-        const wrong = text.slice(c.start, c.end)
-        if (skipped(wrong) || isProtected(c.start, c.end)) continue
-        edits.push(c)
-        applied.push({ wrong, right: c.right })
-      }
-      continue
-    }
     if (skipped(fix.wrong)) continue
-    const re =new RegExp(`(?<![\\p{L}\\p{N}_'’-])${escapeRegex(fix.wrong)}(?![\\p{L}\\p{N}_-])`, 'gu')
     let hit = false
-    for (const m of text.matchAll(re)) {
+    for (const m of text.matchAll(wordRe(fix.wrong))) {
       const start = m.index
       const end = start + m[0].length
-      if (isProtected(start, end) || edits.some(e => start < e.end && end > e.start)) continue
+      if (overlapsAny(ranges, start, end) || edits.some(e => start < e.end && end > e.start)) continue
       edits.push({ start, end, right: fix.right })
       hit = true
     }
     if (hit) applied.push(fix)
   }
-  edits.sort((a, b) => b.start - a.start)
-  let out = text
-  for (const e of edits) out = out.slice(0, e.start) + e.right + out.slice(e.end)
   // `edits` are where each change sits in the original text, in order.
-  return { text: out, fixes: applied, edits: [...edits].sort((a, b) => a.start - b.start) }
+  edits.sort((a, b) => a.start - b.start)
+  return { text: withEdits(text, edits), fixes: applied, edits }
 }
-
-// A word as applyFixes finds it: not part of a longer word.
-const wordRe = word => new RegExp(`(?<![\\p{L}\\p{N}_'’-])${escapeRegex(word)}(?![\\p{L}\\p{N}_-])`, 'gu')
 
 /** A word without the marks after it, lowercased: tells a capital or a mark apart from a fix. */
 export const bare = s => s.replace(/[.?!,]+$/, '').toLowerCase()
@@ -309,13 +265,15 @@ export function locate(text, edits) {
  * and never overlapping an earlier fix of the list.
  */
 export function place(text, fixes, leaveAlone = []) {
+  const ranges = protectedRanges(text)
+  const skipped = leftAlone(leaveAlone)
   const out = []
   for (const fix of fixes) {
-    const allowed = new Set(applyFixes(text, [{ wrong: fix.wrong, right: fix.right }], [...leaveAlone]).edits.map(e => e.start))
+    if (skipped(fix.wrong)) continue
     const starts = [...text.matchAll(wordRe(fix.wrong))].map(m => m.index)
     for (const start of fix.nth === undefined ? starts : starts.slice(fix.nth, fix.nth + 1)) {
       const end = start + fix.wrong.length
-      if (allowed.has(start) && !out.some(e => start < e.end && end > e.start)) out.push({ start, end, right: fix.right, fix })
+      if (!overlapsAny(ranges, start, end) && !out.some(e => start < e.end && end > e.start)) out.push({ start, end, right: fix.right, fix })
     }
   }
   return out.sort((a, b) => a.start - b.start)
@@ -327,100 +285,6 @@ export function withEdits(text, edits) {
   let at = 0
   for (const e of edits) (out += text.slice(at, e.start) + e.right), (at = e.end)
   return out + text.slice(at)
-}
-
-// The band shows the corrected wording only: a whole short draft, or a few
-// words either side of each fix in a long one.
-export const SHORT_DRAFT = 90
-export const CONTEXT_WORDS = 3
-
-/** The corrected wording around `edits` in `draft`, as plain and fixed pieces. */
-export function preview(draft, edits) {
-  const wordStart = (at, words) => {
-    let i = at
-    for (let n = 0; n < words && i > 0; n++) i = draft.slice(0, i).trimEnd().search(/\S+$/)
-    return Math.max(0, i)
-  }
-  const wordEnd = (at, words) => {
-    let i = at
-    for (let n = 0; n < words && i < draft.length; n++) {
-      const m = /^\s*\S+/.exec(draft.slice(i))
-      i = m ? i + m[0].length : draft.length
-    }
-    return i
-  }
-  const windows = []
-  for (const e of edits) {
-    const from = draft.length <= SHORT_DRAFT ? 0 : wordStart(e.start, CONTEXT_WORDS)
-    const to = draft.length <= SHORT_DRAFT ? draft.length : wordEnd(e.end, CONTEXT_WORDS)
-    const prev = windows.at(-1)
-    if (prev && from <= prev.to) {
-      prev.to = Math.max(prev.to, to)
-      prev.edits.push(e)
-    } else windows.push({ from, to, edits: [e] })
-  }
-  const pieces = []
-  windows.forEach((w, i) => {
-    pieces.push({ text: i ? ' … ' : w.from > 0 ? '…' : '', kind: 'plain' })
-    let at = w.from
-    for (const e of w.edits) {
-      pieces.push(
-        { text: draft.slice(at, e.start), kind: 'plain' },
-        { text: draft.slice(e.start, e.end), kind: 'wrong' },
-        { text: ' ', kind: 'plain' },
-        { text: e.right, kind: 'fix' },
-      )
-      at = e.end
-    }
-    pieces.push({ text: draft.slice(at, w.to) + (i === windows.length - 1 && w.to < draft.length ? '…' : ''), kind: 'plain' })
-  })
-  return pieces
-    .map(p => ({ ...p, text: p.text.replace(/\s+/g, ' ') }))
-    .filter(p => p.text)
-}
-
-const cells = text => [...text].length
-
-/**
- * `preview`'s pieces laid out with each fix right above the word it replaces,
- * in lines of at most `width` cells: [{ tops, bottom }], `bottom` the text as
- * typed (kinds 'plain' and 'wrong') and `tops` the rows of fixes over it,
- * farthest first (spaces between, kind 'fix'); a fix with no room on the row
- * nearest the text goes on the row above that.
- */
-export function interlinear(pieces, width = 80) {
-  const units = []
-  for (let i = 0; i < pieces.length; i++) {
-    const p = pieces[i]
-    if (p.kind === 'wrong') {
-      const fix = pieces[i + 2]?.kind === 'fix' ? pieces[i + 2].text : pieces[i + 1]?.kind === 'fix' ? pieces[i + 1].text : ''
-      units.push({ wrong: p.text, fix })
-      i += pieces[i + 2]?.kind === 'fix' ? 2 : pieces[i + 1]?.kind === 'fix' ? 1 : 0
-    } else if (p.kind === 'plain') for (const t of p.text.match(/\S+\s*|\s+/g) ?? []) units.push({ plain: t })
-  }
-  const lines = []
-  let line = null
-  const open = () => (line = { tops: [], bottom: [], col: 0 }, lines.push(line), line)
-  open()
-  for (const u of units) {
-    const w = cells(u.plain ?? u.wrong)
-    if (line.col > 0 && line.col + w > width) open()
-    if (u.plain !== undefined) {
-      if (line.col === 0 && !u.plain.trim()) continue
-      line.bottom.push({ text: u.plain, kind: 'plain' })
-    } else {
-      let row = line.tops.find(r => r.col === 0 || r.col < line.col)
-      if (!row) line.tops.push((row = { pieces: [], col: 0 }))
-      if (line.col > row.col) row.pieces.push({ text: ' '.repeat(line.col - row.col), kind: 'plain' })
-      row.pieces.push({ text: u.fix, kind: 'fix' })
-      row.col = line.col + cells(u.fix)
-      line.bottom.push({ text: u.wrong, kind: 'wrong' })
-    }
-    line.col += w
-  }
-  return lines
-    .filter(l => l.bottom.length)
-    .map(l => ({ tops: l.tops.map(r => r.pieces).reverse(), bottom: l.bottom.map((b, i, all) => (i === all.length - 1 && b.kind === 'plain' ? { ...b, text: b.text.trimEnd() } : b)).filter(b => b.text) }))
 }
 
 /** Each distinct fix once (the same wrong → right made at several places), in order. */

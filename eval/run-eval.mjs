@@ -14,7 +14,7 @@
 //     changed since the sha a human last approved with --approve-harness, so a
 //     round that edits the runner cannot execute unreviewed under a standing
 //     session allowlist
-//   - pairwise graders judge against frozen baseline/ref/<id>.* on disk
+//   - the baseline's outputs are frozen once, to baseline/ref/<id> on disk
 //   - writes rows as cases complete (crash-safe)
 //   - jittered exponential backoff on transient 429/overloaded/5xx errors
 //   - hard per-case wall-clock ceiling (--timeout-s; stream keepalives don't reset it)
@@ -38,8 +38,6 @@ import { grade } from './grade.mjs';
 import { modelServer } from './model-server.mjs';
 import { typesafeCall, typesafeKey } from './typesafe.mjs';
 import { speller as modSpeller } from '../mod/hooks/speller.mjs';
-import nspell from 'nspell';
-import dictionaryEn from 'dictionary-en';
 
 const EVAL_DIR = dirname(fileURLToPath(import.meta.url));
 const TRANSPORT = join(EVAL_DIR, 'transport');
@@ -120,11 +118,10 @@ function appendFileNoFollow(p, data) {
     }
   } finally { closeSync(fd); }
 }
-// Reads of the frozen pairwise refs get the same discipline as writes (same
-// open guard): the flow dir is model-influenced, so `baseline/ref/<id> ->
-// ~/.ssh/id_rsa` planted after the startup preflight must not be read into
-// the judge prompt. lexists probes with lstat so a planted symlink still
-// counts as "present" at the freeze guard (never overwritten - or followed).
+// Reads get the same discipline as writes (same open guard): the flow dir is
+// model-influenced, so a planted `_state.json -> ~/.ssh/id_rsa` must not be
+// read. lexists probes with lstat so a planted symlink still counts as
+// "present" at the freeze guard (never overwritten - or followed).
 const lexists = p => lstatOrNull(p) != null;
 function readFileNoFollow(p) {
   const fd = openNoFollow(p, FS.O_RDONLY);
@@ -142,8 +139,8 @@ function mkdirNoFollow(dir) {
   // here before any file lands in it.
   assertInFlow(dir, 'create directory');
 }
-// Frozen pairwise refs may carry an extension; reader and freeze-guard probe
-// the same list so a suffixed ref never gets an extensionless shadow.
+// A frozen ref may carry an extension; the freeze guard probes each, so a
+// suffixed ref never gets an extensionless shadow.
 const REF_EXTS = ['', '.html', '.txt', '.json'];
 
 // --- fill these in ----------------------------------------------------------
@@ -167,11 +164,8 @@ async function loadCases(set) {
 
 // --- the ways out to the models, as the mod has them ---------------------------
 
-let speller;
-const unknownWords = words => {
-  speller ??= nspell(dictionaryEn);
-  return words.filter(w => !speller.correct(w));
-};
+// Dictionary hints: the words the mod's own bundled dictionary does not know.
+const unknownWords = words => words.filter(w => !modSpeller().correct(w));
 // The speller the mod bundles, for the Jev cascade (used only when CONFIG.cascade).
 // Without a TypeSafe key, Haiku checks alone, as the mod does.
 const io = { complete: callModel, typesafe: typesafeKey ? typesafeCall : undefined, unknownWords, speller: modSpeller };
@@ -268,16 +262,8 @@ async function runCase(input, ctx) {
 /** Whether `out` still ends with the case's unfinished word, untouched. */
 const partialTouched = (c, out) => (c.partial && !out.trimEnd().endsWith(c.partial) ? 1 : 0);
 
-/**
- * Grade one output. For pairwise, `ref` is the FROZEN baseline output read
- * from disk (baseline/ref/<id>.*) - never a freshly co-generated one.
- * Return { grade: {metric_id: number, ...}, explanation?: {metric_id: string},
- *          judge_model?, judge_usage? }.
- * If the judge call succeeded but grading still fails (parse error, bad
- * schema), attach judge_model/judge_usage to the thrown error - the errors
- * sidecar reads them so billed judge spend on failed attempts stays counted.
- */
-async function gradeCase(input, run, ref, ctx) {
+/** Grade one output against the case's labels: { grade: {metric_id: number, ...} }. */
+async function gradeCase(input, run, ctx) {
   if (ctx.set === 'typing') {
     // Every pause is graded against its own labels; the headline is the share
     // of pauses shown exactly right, then the text sent on Enter.
@@ -545,7 +531,7 @@ async function main() {
     catch { eprint(`${statePath} exists but is not valid JSON - fix it before spending a pass`); process.exit(2); }
   }
   checkHarness(statePath, st, args.approveHarness);
-  const ctx = { ...args, state: st };
+  const ctx = args;
 
   // Resume: which (id, rep) pairs already have a row?
   const resultsPath = join(vdir, 'results.jsonl');
@@ -641,23 +627,12 @@ async function main() {
               throw e;
             }
           }
-          // Frozen pairwise reference (never regenerated): baseline/ref/<id>.*
-          let ref = null;
-          if (args.variant !== 'baseline') {
-            const p = join(refDir, safeId);
-            // A planted symlink throws (ELOOP) rather than feeding the judge
-            // its target; the case then fails loudly instead of leaking.
-            for (const ext of REF_EXTS) {
-              try { ref = readFileNoFollow(p + ext); break; }
-              catch (e) { if (e?.code !== 'ENOENT') throw e; }
-            }
-          }
-          const g = await withBackoff(() => gradeCase(c, run, ref, ctx), judgeRetry, deadline);
+          const g = await withBackoff(() => gradeCase(c, run, ctx), judgeRetry, deadline);
           return { run, g, latency_s };
         })(), args.timeoutS, `${c.id} rep${rep}`);
         const row = {
           prompt_id: safeId, rep, prompt: c.prompt ?? c.input ?? c.id,
-          tags: c.tags, attachments: c.attachments,
+          tags: c.tags,
           meta: safeId !== String(c.id) || appRetry.count || judgeRetry.count
             ? { ...(c.meta ?? {}),
                 ...(safeId !== String(c.id) ? { original_id: String(c.id) } : {}),
@@ -669,10 +644,8 @@ async function main() {
           // counted and shown but kept out of the means. runCase may set
           // run.status to override the max_tokens rule.
           status: run.status ?? (run.stop_reason === 'max_tokens' ? 'truncated' : 'ok'),
-          judge_model: g.judge_model ?? run.judge_model,
-          judge_usage: g.judge_usage ?? run.judge_usage,
           latency_s, ...perfFrom(run),
-          grade: g.grade, explanation: g.explanation,
+          grade: g.grade,
         };
         appendFileNoFollow(resultsPath, JSON.stringify(row) + '\n');
         rowWritten = true; // past this point the attempt is scored - a later throw (trace write, ref freeze) must not also append an error row
@@ -707,8 +680,6 @@ async function main() {
           // before the failure (e.g. a served-model mismatch, a judge-stage
           // ceiling), carry its identity and usage on the error row.
           model: lastRun?.model, usage: lastRun?.usage,
-          judge_model: e?.judge_model ?? lastRun?.judge_model,
-          judge_usage: e?.judge_usage ?? lastRun?.judge_usage,
           latency_s: (Date.now() - t0) / 1000,
         }) + '\n');
         eprint(`  [${args.variant}] ${c.id} rep${rep} FAILED: ${e?.message || e}`);

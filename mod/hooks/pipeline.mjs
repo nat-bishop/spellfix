@@ -6,6 +6,7 @@ import {
   EFFORT,
   MAX_TOKENS,
   MODEL,
+  overlapsAny,
   parseFixes,
   promptFor,
   protectedRanges,
@@ -14,11 +15,12 @@ import {
   systemFor,
   THINKING,
   TIMEOUT_MS,
+  withEdits,
 } from './core.mjs'
 import { capitals as jevCapitals, decide as jevDecide, request as jevCascadeRequest, spots as jevSpots, suspects as jevSuspects, THRESHOLDS } from './cascade.mjs'
 
 // The settings the mod ships with.
-export const SHIPPED = {
+const SHIPPED = {
   // 'jev': ask Jev first whether the draft has any mistake; Haiku only when it says yes.
   screener: 'none',
   screenAt: 0.5,
@@ -59,7 +61,7 @@ export function commandArgv(command) {
   return [...command.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)].map(m => m[1] ?? m[2] ?? m[3])
 }
 // The longest piece of a draft one Jev request carries (one request holds at most ~100k tokens).
-export const JEV_CHUNK_CHARS = 3000
+const JEV_CHUNK_CHARS = 3000
 
 const MISTAKES =
   'a misspelled word, a contraction missing its apostrophe (dont, isnt, im, its for it is), ' +
@@ -89,11 +91,11 @@ export function jevRequest(text, { screen, words }) {
 }
 
 /** The distinct words of `text` worth asking about: letters in them, outside code and URLs. */
-export function candidateWords(text) {
+function candidateWords(text) {
   const ranges = protectedRanges(text)
   const seen = new Set()
   for (const m of text.matchAll(/\S+/g)) {
-    if (ranges.some(([a, b]) => m.index < b && m.index + m[0].length > a)) continue
+    if (overlapsAny(ranges, m.index, m.index + m[0].length)) continue
     const word = m[0].replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}']+$/gu, '')
     if (/\p{L}/u.test(word)) seen.add(word)
   }
@@ -101,16 +103,19 @@ export function candidateWords(text) {
 }
 
 /** [start, end) of an unfinished last word: one typing has not moved past yet. */
-export function partialSpan(text) {
+function partialSpan(text) {
   if (/[\s.,;:!?)\]}"'’]$/.test(text)) return null
   const m = /\S+$/.exec(text)
   return m ? [m.index, m.index + m[0].length] : null
 }
 
 /** `text` in sentences, each with what follows it up to the next one. */
-export function sentences(text) {
+function sentences(text) {
   return text.match(/[^.!?\n]*(?:[.!?]+|\n+|$)[ \t]*/g)?.filter(Boolean) ?? [text]
 }
+
+/** `x` (anything with a start and an end) moved `by` characters. */
+const moved = (x, by) => ({ ...x, start: x.start + by, end: x.end + by })
 
 const withHints = (prompt, hints) =>
   hints.length
@@ -145,20 +150,13 @@ export async function checkDraft(text, io, opts = {}) {
   const caps = jevCapitals(text, io.speller(), edits).filter(c => shownNow(c) && !edits.some(e => e.start < c.end && e.end > c.start && !(e.start === c.start && e.end === c.end)))
   if (!caps.length) return result
   const merged = [...edits.filter(e => !caps.some(c => c.start === e.start && c.end === e.end)), ...caps].sort((a, b) => a.start - b.start)
-  let fixed = ''
-  let at = 0
-  for (const e of merged) {
-    fixed += text.slice(at, e.start) + e.right
-    at = e.end
-  }
-  fixed += text.slice(at)
-  return { ...result, fixed, edits: merged.map(({ start, end, right }) => ({ start, end, right })), fixes: merged.map(({ wrong, right }) => ({ wrong, right })) }
+  return { ...result, fixed: withEdits(text, merged), edits: merged.map(({ start, end, right }) => ({ start, end, right })), fixes: merged.map(({ wrong, right }) => ({ wrong, right })) }
 }
 
 /** The check of `text` before capitals: the Jev cascade, or Haiku alone. */
 async function checkCascade(text, io, opts = {}) {
   const config = { ...CONFIG, ...opts.config }
-  if (!config.cascade || !io.speller || !io.typesafe || opts.preferHaiku) return checkHaiku(text, io, opts)
+  if (!config.cascade || !io.speller || !io.typesafe) return checkHaiku(text, io, opts)
   const memory = opts.memory ?? { leaveAlone: [], notes: [] }
   const now = async () => (io.now ? await io.now() : Date.now())
   const startedAt = await now()
@@ -181,9 +179,8 @@ async function checkCascade(text, io, opts = {}) {
       offset += piece.length
       const typing = Boolean(opts.typing) || i < pieces.length - 1
       const within = x => x.start >= start && x.end <= start + piece.length
-      const shift = x => ({ ...x, start: x.start - start, end: x.end - start })
-      const sus = all.filter(within).map(shift)
-      const marks = allMarks.filter(within).map(shift)
+      const sus = all.filter(within).map(x => moved(x, -start))
+      const marks = allMarks.filter(within).map(x => moved(x, -start))
       return { piece, start, sus, marks, typing, body: jevCascadeRequest(piece, sus, { model: JEV_MODEL, notes: memory.notes, typing, marks }) }
     })
     // Nothing to ask in a piece (no suspect word, no end mark to choose): no Jev call; code's own fixes stand.
@@ -191,18 +188,18 @@ async function checkCascade(text, io, opts = {}) {
     // asked word for word before is answered from it, and only new questions go
     // to Jev (none: no call). As the draft grows, most questions repeat.
     const known = opts.jevAnswers
+    const keyOf = q => JSON.stringify(q)
     const ask = async body => {
       const entries = Object.entries(body.questions)
-      const keyOf = q => JSON.stringify(q)
       const fresh = known ? entries.filter(([, q]) => !known.has(keyOf(q))) : entries
       if (!fresh.length) return { answers: {}, ms: 0, usage: { input_tokens: 0 }, reused: entries.length }
       const reply = await io.typesafe({ ...body, questions: Object.fromEntries(fresh) })
       if (known) for (const [id, q] of fresh) if (reply.answers?.[id]) known.set(keyOf(q), reply.answers[id])
       return { ...reply, sent: true, reused: entries.length - fresh.length }
     }
-    const replies = (await Promise.all(asks.map(a => (Object.keys(a.body.questions).length ? ask(a.body) : { answers: {}, ms: 0, usage: { input_tokens: 0 } }))))
+    const replies = (await Promise.all(asks.map(a => ask(a.body))))
       // Each piece's answers in full: the new ones and those reused.
-      .map((r, i) => (known ? { ...r, answers: Object.fromEntries(Object.entries(asks[i].body.questions).map(([id, q]) => [id, r.answers?.[id] ?? known.get(JSON.stringify(q))]).filter(([, a]) => a)) } : r))
+      .map((r, i) => (known ? { ...r, answers: Object.fromEntries(Object.entries(asks[i].body.questions).map(([id, q]) => [id, r.answers?.[id] ?? known.get(keyOf(q))]).filter(([, a]) => a)) } : r))
     // The check's own time: finding suspects as well as Jev's answers.
     const ms = (await now()) - startedAt
     const answers = Object.assign({}, ...replies.map((r, i) => Object.fromEntries(Object.entries(r.answers ?? {}).map(([k, v]) => [asks.length > 1 ? `${i}.${k}` : k, v]))))
@@ -213,12 +210,12 @@ async function checkCascade(text, io, opts = {}) {
     jev = { step: 'jev', model: replies.find(r => r.model)?.model ?? JEV_MODEL, ms, usage: { input_tokens: replies.reduce((n, r) => n + (r.usage?.input_tokens ?? 0), 0) }, answers, requests, asked, reused }
     // Commas Jev is sure of stand even if Haiku settles the draft.
     const hi = (config.cascadeAt ?? THRESHOLDS).hi
-    sureCommas = asks.flatMap((a, i) => a.marks.filter((_, j) => (replies[i].answers?.[`p${j}`]?.noul ?? 0) >= hi).map(p => ({ ...p, start: p.start + a.start, end: p.end + a.start })))
+    sureCommas = asks.flatMap((a, i) => a.marks.filter((_, j) => (replies[i].answers?.[`p${j}`]?.noul ?? 0) >= hi).map(p => moved(p, a.start)))
     const decideAll = partial => {
       let found = []
       asks.forEach((a, i) => {
         const fixes = found && jevDecide(a.piece, a.sus, replies[i].answers ?? {}, config.cascadeAt ?? THRESHOLDS, { typing: a.typing, marks: a.marks, partial })
-        found = fixes ? [...found, ...fixes.map(f => ({ ...f, start: f.start + a.start, end: f.end + a.start }))] : null
+        found = fixes ? [...found, ...fixes.map(f => moved(f, a.start))] : null
       })
       return found
     }
@@ -230,16 +227,9 @@ async function checkCascade(text, io, opts = {}) {
       if ((await Promise.race([haiku, io.wait(opts.haikuWaitMs).then(() => late)])) === late) found = decideAll(true)
     }
     if (found) {
-      let fixed = ''
-      let at = 0
-      for (const f of found) {
-        fixed += text.slice(at, f.start) + f.right
-        at = f.end
-      }
-      fixed += text.slice(at)
       const edits = found.map(f => ({ start: f.start, end: f.end, right: f.right }))
       // `background`: the Haiku check still running, whose cost is paid all the same.
-      return { text, fixed, fixes: found.map(f => ({ wrong: f.wrong, right: f.right })), edits, calls: [jev], ms, answered: true, by: 'jev', background: haiku ?? undefined }
+      return { text, fixed: withEdits(text, edits), fixes: found.map(f => ({ wrong: f.wrong, right: f.right })), edits, calls: [jev], ms, answered: true, by: 'jev', background: haiku ?? undefined }
     }
   } catch (err) {
     jev = { step: 'jev', model: JEV_MODEL, ms: (await now()) - startedAt, error: String(err) }
@@ -255,14 +245,7 @@ async function checkCascade(text, io, opts = {}) {
     else if (!edits.some(e => e.start < c.end && e.end > c.start)) edits.push({ start: c.start, end: c.end, right: c.word + ',' })
   }
   edits.sort((a, b) => a.start - b.start)
-  let fixed = ''
-  let at = 0
-  for (const e of edits) {
-    fixed += text.slice(at, e.start) + e.right
-    at = e.end
-  }
-  fixed += text.slice(at)
-  return { ...settled, fixed, edits, fixes: edits.map(e => ({ wrong: text.slice(e.start, e.end), right: e.right })) }
+  return { ...settled, fixed: withEdits(text, edits), edits, fixes: edits.map(e => ({ wrong: text.slice(e.start, e.end), right: e.right })) }
 }
 
 /** Haiku's check of `text`, every approach of CONFIG but the cascade. */
@@ -322,18 +305,17 @@ async function checkHaiku(text, io, opts = {}) {
   let groups
   let reused = 0
   const cached = []
+  const cacheKey = u => `${memory.leaveAlone.join(',')}\u0000${memory.notes.join('\n')}\u0000${u}`
   if (config.incremental) {
     const units = sentences(text)
     const cache = opts.cache ?? new Map()
-    const key = u => `${memory.leaveAlone.join(',')}\u0000${memory.notes.join('\n')}\u0000${u}`
     groups = []
     let at = 0
     let last = null
-    reused = 0
     for (const u of units) {
-      const hit = cache.get(key(u))
+      const hit = cache.get(cacheKey(u))
       if (hit) reused++
-      if (hit) cached.push(...hit.map(e => ({ ...e, start: e.start + at, end: e.end + at })))
+      if (hit) cached.push(...hit.map(e => moved(e, at)))
       else if (last && last.end === at) last.end += u.length
       else groups.push((last = { start: at, end: at + u.length }))
       if (hit) last = null
@@ -364,16 +346,16 @@ async function checkHaiku(text, io, opts = {}) {
     const reply = replies[i]
     const piece = text.slice(g.start, g.end)
     const found = reply.isAnswered ? applyFixes(piece, parseFixes(reply.text), memory.leaveAlone).edits : []
-    edits.push(...found.map(e => ({ ...e, start: e.start + g.start, end: e.end + g.start })))
+    edits.push(...found.map(e => moved(e, g.start)))
     if (config.incremental && reply.isAnswered) {
       // Each sentence of the group keeps its own changes, for the next check.
       let at = g.start
       for (const u of sentences(piece)) {
         const mine = found
-          .map(e => ({ ...e, start: e.start + g.start, end: e.end + g.start }))
+          .map(e => moved(e, g.start))
           .filter(e => e.start >= at && e.end <= at + u.length)
-          .map(e => ({ ...e, start: e.start - at, end: e.end - at }))
-        opts.cache.set(`${memory.leaveAlone.join(',')}\u0000${memory.notes.join('\n')}\u0000${u}`, mine)
+          .map(e => moved(e, -at))
+        opts.cache.set(cacheKey(u), mine)
         at += u.length
       }
     }
@@ -391,13 +373,6 @@ async function checkHaiku(text, io, opts = {}) {
     .map(e => (addsEnd(e) ? { ...e, right: e.right.replace(/[.?!]+$/, '') } : e))
     .filter(e => e.right !== text.slice(e.start, e.end))
     .sort((a, b) => a.start - b.start)
-  let fixed = ''
-  let at = 0
-  for (const e of kept) {
-    fixed += text.slice(at, e.start) + e.right
-    at = e.end
-  }
-  fixed += text.slice(at)
   const fixes = kept.map(e => ({ wrong: text.slice(e.start, e.end), right: e.right }))
-  return { text, fixed, fixes, edits: kept, calls, ms, answered: true, reusedSentences: reused, sentGroups: groups.length, hints }
+  return { text, fixed: withEdits(text, kept), fixes, edits: kept, calls, ms, answered: true, reusedSentences: reused, hints }
 }

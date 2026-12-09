@@ -1,14 +1,14 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, PromptDecoration, Register, RenderChildren } from 'claude-code'
 
-import type { Stage, Suggestion, View } from '../types'
+import type { JevFailure, Stage, Suggestion, View } from '../types'
 
 import { addToMemory, bare, describe, distinct, EFFORT, isCheckable, locate, markOrCapitalOnly, MEMORY_TEMPLATE, MODEL, parseMemory, place as placed, withEdits } from './core.mjs'
 import type { Edit, Fix, Memory } from './core.mjs'
 import { checkDraft, commandArgv, jevRequest, TYPESAFE_URL, typesafeKeyIn } from './pipeline.mjs'
 import { speller } from './speller.mjs'
 import { suspects } from './cascade.mjs'
-import { addTotals, byDay, checkTotals, dollars, summary, usd } from './ledger.mjs'
+import { addTotals, byDay, checkTotals, dollars, emptyTotals, summary, usd } from './ledger.mjs'
 import type { CheckKind, DayFile, Totals } from './ledger.mjs'
 import type { Call, JevReply } from './pipeline.mjs'
 
@@ -51,12 +51,11 @@ type Stats = {
   flagged: number
   used: number
   kept: number
-  edited: number
   noted: number
   ms: number
   cost: number
 }
-const NO_STATS: Stats = { checked: 0, flagged: 0, used: 0, kept: 0, edited: 0, noted: 0, ms: 0, cost: 0 }
+const NO_STATS: Stats = { checked: 0, flagged: 0, used: 0, kept: 0, noted: 0, ms: 0, cost: 0 }
 
 /** A finished check of one draft: the text it would send and where each change sits. */
 type Checked = { text: string; fixed: string; fixes: Fix[]; edits: Edit[]; ms: number; by?: 'jev' | 'haiku' }
@@ -66,7 +65,6 @@ type MemoryFile = { path: string; raw: string; memory: Memory }
 const IDLE: View = { text: '', stage: 'idle', fixes: [], note: null, sendWhenDone: false, frame: 0 }
 const view = atom({ plugin: 'spellfix', key: 'view' } as const, IDLE)
 const setView = ($: EngineInterface, change: Partial<View>) => update($, view, v => ({ ...v, ...change }))
-const settled: readonly Stage[] = ['clean', 'fixes', 'ignored', 'failed']
 
 // Fixes the person ignored (Esc) this session: not offered again, never saved.
 const denied = new Set<string>()
@@ -248,7 +246,7 @@ async function record($: EngineInterface, kind: CheckKind | null, calls: readonl
     if (ledger) await flushLedger($)
     const path = `${await folder($)}/costs/${day}.${await $.session.id()}.json`
     // After a reload the day file already holds this session's counts.
-    let totals = addTotals(undefined, undefined)
+    let totals = emptyTotals()
     try {
       if (await $.fs.exists(path)) totals = addTotals(undefined, (JSON.parse(await $.fs.read(path)) as Partial<DayFile>).totals)
     } catch {}
@@ -335,7 +333,7 @@ async function runKeyCommand($: EngineInterface, command: string): Promise<{ key
 // meanwhile, so a check never waits on a service that is not answering. The
 // failure is kept in the session's state, so a reload (a setting changed)
 // keeps it, and names the key by a fingerprint, never the key.
-const failure = atom({ plugin: 'spellfix', key: 'jevFailure' } as const, null as { key: string; status: 'down' | 'refused'; at: number; detail: string } | null)
+const failure = atom({ plugin: 'spellfix', key: 'jevFailure' } as const, null as JevFailure | null)
 // Jev's last answer this load, for /spellfix.
 let lastAnswer: { at: number; ms: number } | undefined
 // Jev answers in about a tenth of a second; past this, the check goes on without it.
@@ -364,7 +362,7 @@ async function resetJev($: EngineInterface) {
 }
 
 /** Records a failed request. A refusal stands; overlapping refusals toast once. */
-async function jevFailed($: EngineInterface, key: string, status: 'down' | 'refused', detail: string, at: number) {
+async function jevFailed($: EngineInterface, key: string, status: JevFailure['status'], detail: string, at: number) {
   let refusedNow = false
   await update($, failure, f => {
     if (f?.key === fingerprint(key) && f.status === 'refused') return f
@@ -377,14 +375,14 @@ async function jevFailed($: EngineInterface, key: string, status: 'down' | 'refu
 
 /** The TypeSafe request function for the checks, or undefined when Jev is off: no key, a refused key, or a failure within the last minute. */
 async function typesafeIo($: EngineInterface) {
-  const waited = new Promise<undefined>(resolve => $.clock.after(KEY_WAIT_MS, () => resolve(undefined)))
-  const key = (foundKey ?? (await Promise.race([readTypesafeKey($), waited])))?.key
+  const waited = () => new Promise<undefined>(resolve => $.clock.after(KEY_WAIT_MS, () => resolve(undefined)))
+  const key = (foundKey ?? (await Promise.race([readTypesafeKey($), waited()])))?.key
   if (!key) return undefined
   const before = await failureFor($, key)
   if (before && (before.status === 'refused' || (await $.clock.now()) - before.at < JEV_RETRY_MS)) return undefined
   return async (body: unknown): Promise<JevReply & { ms: number }> => {
     const startedAt = await $.clock.now()
-    const fail = async (status: 'down' | 'refused', detail: string): Promise<never> => {
+    const fail = async (status: JevFailure['status'], detail: string): Promise<never> => {
       await jevFailed($, key, status, detail, startedAt)
       throw new Error(`TypeSafe: ${detail}`)
     }
@@ -532,7 +530,7 @@ async function repaint($: EngineInterface) {
     const { text } = await $.prompt.read()
     await $.prompt.paint({ text, decorations: await decorationsFor($, text) })
   } catch (err) {
-    $.ui.log(`spellfix: paint failed: ${String(err)}`, { to: 'debug' })
+    logFailure($, 'paint')(err)
   }
 }
 

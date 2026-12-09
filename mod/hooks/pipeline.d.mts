@@ -1,4 +1,5 @@
 import type { Edit, Fix, Memory } from './core.mjs'
+import type { Thresholds } from './cascade.mjs'
 
 export type Config = {
   screener: 'none' | 'jev'
@@ -14,10 +15,9 @@ export type Config = {
   haikuAlongside: boolean
   marks: boolean
   capitals: boolean
-  cascadeAt?: { lo: number; hi: number; conf: number }
+  cascadeAt?: Thresholds
 }
 export declare const CONFIG: Config
-export declare const SHIPPED: Config
 export declare const VARIANT: Partial<Config>
 export declare const JEV_MODEL: string
 export declare const TYPESAFE_URL: string
@@ -47,7 +47,11 @@ export type Call = {
   requests?: number
   asked?: number
   reused?: number
+  /** Jev: its answers by question. */
+  answers?: Record<string, unknown>
   error?: string
+  /** Haiku: the request sent and its reply. */
+  request?: import('claude-code').ModelCompleteRequest
   reply?: import('claude-code').ModelCompleteResult
 }
 export type CheckResult = {
@@ -60,19 +64,15 @@ export type CheckResult = {
   answered: boolean
   screened?: boolean
   reusedSentences?: number
-  sentGroups?: number
   hints?: string[]
   /** Who settled the draft when the cascade ran. */
   by?: 'jev' | 'haiku'
   /** When Jev settled the draft: the Haiku check started alongside it, still running and paid for. */
   background?: Promise<CheckResult>
 }
-export declare function candidateWords(text: string): string[]
-export declare function partialSpan(text: string): [number, number] | null
-export declare function sentences(text: string): string[]
 export declare function jevRequest(text: string, ask: { screen: boolean; words: string[] }): unknown
 export declare function checkDraft(
   text: string,
   io: CheckIo,
-  opts?: { memory?: Memory; config?: Partial<Config>; typing?: boolean; cache?: Map<string, Edit[]>; preferHaiku?: boolean; jevAnswers?: Map<string, unknown>; haikuWaitMs?: number },
+  opts?: { memory?: Memory; config?: Partial<Config>; typing?: boolean; cache?: Map<string, Edit[]>; jevAnswers?: Map<string, unknown>; haikuWaitMs?: number },
 ): Promise<CheckResult>

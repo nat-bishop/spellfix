@@ -56,3 +56,9 @@ node eval/variant.mjs <flow dir> v1 '<CONFIG overrides as JSON>' '<why>'
 Then run it with `--variant v1`, and compare variants with
 `node eval/compare2.mjs <flow dir> baseline v1`. To put the shipped settings
 back, run `node eval/variant.mjs --reset`.
+
+## The bundled dictionary
+
+`mod/hooks/speller.mjs` is nspell with the en_US dictionary built in, because
+the mod cannot read files with Node. `speller-entry.mjs` is its source; its
+header has the command that rebuilds it after either package is updated.

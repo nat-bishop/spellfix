@@ -1,5 +1,5 @@
-/** A fix; `whole` marks a whole corrected message to diff, `at` a fix by word number (n from 1, count words). */
-export type Fix = { wrong: string; right: string; whole?: boolean; at?: { n: number; count: number } }
+/** A fix; `at` a fix by word number (n from 1, count words). */
+export type Fix = { wrong: string; right: string; at?: { n: number; count: number } }
 /** One change at its place in the original text. */
 export type Edit = { start: number; end: number; right: string }
 export type Memory = { leaveAlone: string[]; notes: string[] }
@@ -9,10 +9,8 @@ export declare const EFFORT: 'low' | 'medium' | 'high' | 'xhigh' | 'max'
 export declare const THINKING: boolean
 export declare const TIMEOUT_MS: number
 export declare const MAX_TOKENS: number
-export declare const SYSTEM: string
 export declare const SCHEMA: Record<string, unknown>
 export declare const MEMORY_TEMPLATE: string
-export declare const CHUNK_CHARS: number
 export declare function parseMemory(md: string | undefined): Memory
 export declare function addToMemory(md: string | undefined, section: string, line: string): string
 export declare function systemFor(memory: Memory | undefined): string
@@ -28,18 +26,9 @@ export declare function applyFixes(
 export declare function describe(fixes: readonly Fix[]): string
 export declare function distinct<F extends { wrong: string; right: string }>(fixes: readonly F[]): F[]
 export declare const bare: (word: string) => string
-export declare const SHORT_DRAFT: number
-export declare const CONTEXT_WORDS: number
-/** plain: the draft as typed; wrong: a typo; fix: what replaces the typo before it. */
-export type Piece = { text: string; kind: 'plain' | 'wrong' | 'fix' }
-/** The corrected wording around `edits` in `draft`, as plain and fixed pieces. */
-export declare function preview(draft: string, edits: readonly Edit[]): Piece[]
-
-/** [start, end) of each span never changed: code (fenced, inline) and URLs. */
+/** [start, end) of each span never changed: code (fenced, inline), URLs and lines quoted with ">". */
 export declare function protectedRanges(text: string): [number, number][]
-
-/** `preview`'s pieces with each fix right above the word it replaces (rows of fixes farthest first), in lines of at most `width` cells. */
-export function interlinear(pieces: readonly Piece[], width?: number): { tops: Piece[][]; bottom: Piece[] }[]
+export declare function overlapsAny(ranges: readonly [number, number][], start: number, end: number): boolean
 
 /** A fix and which appearance of its word it fixes (from 0; every appearance when absent). */
 export type PlacedFix = { wrong: string; right: string; nth?: number }

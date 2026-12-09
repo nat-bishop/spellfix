@@ -5,7 +5,7 @@
 // (Choice), and how the message should end. decide() applies Jev's confident
 // answers, or answers null when Jev is sure a word is wrong but has no fix for
 // it: then the caller uses Haiku's answer. No IO here; the speller is handed in.
-import { protectedRanges } from './core.mjs'
+import { overlapsAny, protectedRanges } from './core.mjs'
 
 // Contractions people type without the apostrophe; the bare form of some is a
 // real word ("were", "well", "its"), so those are judged in context.
@@ -36,7 +36,8 @@ const SHORTHAND = [
 const SHORT = new Map()
 for (const [from, to] of SHORTHAND) SHORT.set(from, [...(SHORT.get(from) ?? []), to])
 const SMALL = '(is|in|on|at|to|of|it|as|an|be|by|or|and|the|for|not|was|has)'
-
+// A small word run into a capitalised word (isMerged).
+const SMALL_MERGED = new RegExp(`^${SMALL}([A-Z][a-z]+)$`)
 
 const LETTERS = 'abcdefghijklmnopqrstuvwxyz'
 // Per speller: its words of 4+ letters by first letter and length, built on first need.
@@ -130,11 +131,11 @@ export function suspects(text, speller, leaveAlone = []) {
   const memo = new Map()
   tokens.forEach((t, i) => {
     const end = t.start + t.word.length
-    if (ranges.some(([a, b]) => t.start < b && end > a)) return
+    if (overlapsAny(ranges, t.start, end)) return
     const lower = t.word.toLowerCase()
     if (keep.has(lower)) return
     // camelCase that is not a small word run into the next (isMerged) reads as an identifier.
-    if (/^[a-z]+([A-Z][a-z0-9]+)+$/.test(t.word) && !new RegExp(`^${SMALL}[A-Z][a-z]+$`).test(t.word)) return
+    if (/^[a-z]+([A-Z][a-z0-9]+)+$/.test(t.word) && !SMALL_MERGED.test(t.word)) return
     // ALL CAPS words are acronyms or shouting, not misspellings.
     const shouting = /^[A-Z]{2,}$/.test(t.word)
     const cands = new Set()
@@ -143,7 +144,7 @@ export function suspects(text, speller, leaveAlone = []) {
     if (BARE.has(lower) && !t.word.includes("'")) (cands.add(matchCase(t.word, BARE.get(lower))), (why ||= 'apostrophe'))
     if (CONFUSE.has(lower)) (CONFUSE.get(lower).forEach(c => cands.add(matchCase(t.word, c))), (why ||= 'confusion'))
     // Two words run together with a capital between (isMerged), where the first is a small word.
-    const camel = new RegExp(`^${SMALL}([A-Z][a-z]+)$`).exec(t.word)
+    const camel = SMALL_MERGED.exec(t.word)
     if (camel && speller.correct(camel[2].toLowerCase())) (cands.add(`${camel[1]} ${camel[2].toLowerCase()}`), (why ||= 'caps'))
     // Capitals where no capital belongs (THe, fiX, oLD, NAMe, hWLLO): judged lowercased.
     const oddCaps = !camel && /[A-Z]/.test(t.word.slice(1)) && !/^[A-Z]+$/.test(t.word) && !/^[A-Z]?[a-z]+([A-Z][a-z]+)+$/.test(t.word)
@@ -160,11 +161,12 @@ export function suspects(text, speller, leaveAlone = []) {
       }
       for (const s of suggestions(oddCaps ? lower : t.word, speller, memo)) cands.add(s)
       // One letter added or dropped (nam, chea, seperatly).
-      for (let k = 0; k <= lower.length; k++)
-        for (const ch of 'abcdefghijklmnopqrstuvwxyz') {
-          const added = lower.slice(0, k) + ch + lower.slice(k)
-          if (lower.length <= 12 && speller.correct(added)) cands.add(matchCase(t.word, added))
-        }
+      if (lower.length <= 12)
+        for (let k = 0; k <= lower.length; k++)
+          for (const ch of LETTERS) {
+            const added = lower.slice(0, k) + ch + lower.slice(k)
+            if (speller.correct(added)) cands.add(matchCase(t.word, added))
+          }
       for (let k = 0; k < lower.length; k++) {
         const dropped = lower.slice(0, k) + lower.slice(k + 1)
         if (dropped.length > 1 && speller.correct(dropped)) cands.add(matchCase(t.word, dropped))
@@ -183,7 +185,7 @@ export function suspects(text, speller, leaveAlone = []) {
  * without one, and its last line is prose (not a list item, heading, command
  * or code). Null when there is nothing to ask.
  */
-export function endOf(text) {
+function endOf(text) {
   const trimmed = text.trimEnd()
   const lastLine = trimmed.slice(trimmed.lastIndexOf('\n') + 1).trim()
   if (!lastLine || /[.?!:;,)\]}"'`…-]$/.test(trimmed)) return null
@@ -194,13 +196,13 @@ export function endOf(text) {
 }
 
 /** Doubled commas and semicolons (",,") in prose: fixed by code, no question needed. */
-export function doubledMarks(text) {
+function doubledMarks(text) {
   const ranges = protectedRanges(text)
   const out = []
   for (const m of text.matchAll(/(\S*?)([,;])\2+(?=\s|$)/g)) {
     const start = m.index
     const end = start + m[0].length
-    if (ranges.some(([a, b]) => start < b && end > a)) continue
+    if (overlapsAny(ranges, start, end)) continue
     out.push({ start, end, wrong: m[0], right: m[1] + m[2] })
   }
   return out
@@ -223,7 +225,6 @@ const MAX_SPOTS = 10
  */
 export function spots(text) {
   const ranges = protectedRanges(text)
-  const isProtected = (a, b) => ranges.some(([x, y]) => a < y && b > x)
   const words = [...text.matchAll(/\S+/g)].map(m => ({ raw: m[0], start: m.index, end: m.index + m[0].length, word: m[0].replace(/^[("'“]+/, '') }))
   const ctxAt = i => `${words.slice(Math.max(0, i - 5), i + 1).map(w => w.raw).join(' ')} ‸ ${words.slice(i + 1, i + 6).map(w => w.raw).join(' ')}`
   const lineOf = pos => text.slice(text.lastIndexOf('\n', pos - 1) + 1, (text.indexOf('\n', pos) + 1 || text.length + 1) - 1)
@@ -233,9 +234,9 @@ export function spots(text) {
     const next = words[i + 1]
     const before = text.slice(i ? words[i - 1].end : 0, w.start)
     const startsSentence = i === 0 || /[.?!]["')]?$/.test(words[i - 1].raw) || before.includes('\n')
-    if (!startsSentence || !next || isProtected(w.start, next.end) || CODE_LIKE.test(w.raw) || !/[A-Za-z]$/.test(w.raw)) return
+    if (!startsSentence || !next || overlapsAny(ranges, w.start, next.end) || CODE_LIKE.test(w.raw) || !/[A-Za-z]$/.test(w.raw)) return
     if (!OPENERS.has(w.word.toLowerCase()) || text.slice(w.end, next.start).includes('\n') || !/^[A-Za-z]/.test(next.word) || CARRIES_ON.test(next.word)) return
-    if (isProseLine(lineOf(w.start))) out.push({ kind: 'comma', word: w.raw, start: w.start, end: w.end, mark: ',', ctx: ctxAt(i) })
+    if (isProseLine(lineOf(w.start))) out.push({ word: w.raw, start: w.start, end: w.end, mark: ',', ctx: ctxAt(i) })
   })
   return out.slice(0, MAX_SPOTS)
 }
@@ -345,14 +346,13 @@ const LOWERCASE_ON_PURPOSE = /^(git|gh|npm|npx|pnpm|yarn|bun|node|deno|cd|ls|cat
  */
 export function capitals(text, speller, fixes = []) {
   const ranges = protectedRanges(text)
-  const isProtected = (a, b) => ranges.some(([x, y]) => a < y && b > x)
   const out = []
   const at = (start, end) => fixes.find(f => f.start === start && f.end === end)
   for (const m of text.matchAll(/(^|[.?!]["')]?\s+|\n\s*)([a-z][a-z']*)(?=[\s,.;:!?)]|$)/g)) {
     const start = m.index + m[1].length
     const word = m[2]
     const end = start + word.length
-    if (isProtected(start, end) || LOWERCASE_ON_PURPOSE.test(word)) continue
+    if (overlapsAny(ranges, start, end) || LOWERCASE_ON_PURPOSE.test(word)) continue
     // A list item, a heading or a quoted line keeps its own case.
     const line = text.slice(text.lastIndexOf('\n', start - 1) + 1, start)
     if (/^\s*([-*+>#|]|\d+[.)])/.test(line)) continue
@@ -363,7 +363,7 @@ export function capitals(text, speller, fixes = []) {
   for (const m of text.matchAll(/(?<![\p{L}\p{N}_'])i(?=('(m|ve|d|ll))?(?![\p{L}\p{N}_']))/gu)) {
     const start = m.index
     const end = start + 1 + (m[1]?.length ?? 0)
-    if (isProtected(start, end) || out.some(c => c.start === start)) continue
+    if (overlapsAny(ranges, start, end) || out.some(c => c.start === start)) continue
     const fixed = at(start, end)?.right ?? text.slice(start, end)
     out.push({ start, end, wrong: text.slice(start, end), right: 'I' + fixed.slice(1) })
   }

@@ -9,8 +9,7 @@ import type { ModelCompleteRequest, Register } from 'claude-code'
 //
 // The hook's own time is capped (next.budget). When little is left it takes no
 // more calls, finishes those in flight and returns `ended <why>`; the runner then
-// starts another session for whatever is still waiting. Every answer carries
-// the budget left, so the runner can say how fast it drains.
+// starts another session for whatever is still waiting.
 type Next = { stop?: boolean; calls?: { id: string; request: ModelCompleteRequest }[] }
 
 const KEEP_MS = 3000 // stop taking calls with this much of the budget left
@@ -42,7 +41,7 @@ export const register: Register = on => {
         why = 'aborted'
         break
       }
-      const res = await post('next', { budgetLeftMs: next.budget.remainingMs, served }, 120_000)
+      const res = await post('next', {}, 120_000)
       if (!res.ok) throw new Error(`the runner answered ${res.status} to next`)
       const msg = JSON.parse(res.text) as Next
       if (msg.stop) break
@@ -53,8 +52,8 @@ export const register: Register = on => {
           return { ...result, ms: (await $.clock.now()) - startedAt }
         })()
           .then(
-            result => post('done', { id, result, budgetLeftMs: next.budget.remainingMs }),
-            err => post('done', { id, error: String(err), budgetLeftMs: next.budget.remainingMs }),
+            result => post('done', { id, result }),
+            err => post('done', { id, error: String(err) }),
           )
           // An answer that cannot be posted is the runner's to time out and resend.
           .catch(() => undefined)

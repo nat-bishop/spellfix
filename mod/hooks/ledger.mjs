@@ -81,13 +81,13 @@ export function summary(days, today) {
     const cached = t.haiku.input + t.haiku.cacheRead + t.haiku.cacheWrite ? Math.round((100 * t.haiku.cacheRead) / (t.haiku.input + t.haiku.cacheRead + t.haiku.cacheWrite)) : 0
     return `${label.padEnd(12)} ${String(checks).padStart(6)} checks  Jev ${usd(d.jev).padStart(7)} (${t.jev.requests} calls, ${t.jev.tokens.toLocaleString('en-US')} tokens)  Haiku ${usd(d.haiku).padStart(7)} at API prices (${t.haiku.calls} calls, ${cached}% cached)`
   }
-  const rows = [line('today', over(1)), line('last 7 days', over(7)), line('last 30 days', over(30))]
+  const week = over(7)
+  const rows = [line('today', over(1)), line('last 7 days', week), line('last 30 days', over(30))]
   const daily = []
   for (let i = 1; i < 7; i++) {
     const day = shiftDay(today, -i)
     if (days.has(day)) daily.push(line(day, days.get(day)))
   }
-  const week = over(7)
   return [
     ...rows,
     ...(daily.length ? ['', ...daily] : []),
