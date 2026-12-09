@@ -17,8 +17,6 @@ const ENTER_HAIKU_MS = 1000
 // How long typing must pause before the draft is checked.
 const PAUSE_MS = 700
 // The log of fixes and answers keeps its newest lines, at most this many and this many characters.
-const LOG_LINES = 2000
-const LOG_CHARS = 1_000_000
 // Tab puts this line under the prompt; the person's note for the checker follows it.
 const NOTE_SEP = '\n✎ note for the checker: '
 const FRAMES = [...'⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏']
@@ -91,8 +89,6 @@ let last: { key: string; result: Checked | undefined } | undefined
 const running = new Map<string, Promise<Checked | undefined>>()
 // Whether a turn runs, as the row last heard: Esc then stops the turn, as ever.
 let isWorking = false
-// When the person last changed the draft, for the timing in the log.
-let lastEditAt = 0
 // Jev's answers for the draft being written, reused by its later checks; a new draft starts it over.
 let draftAnswers = new Map<string, unknown>()
 // Whether the box is in shell mode ("!"), where nothing is checked.
@@ -183,17 +179,6 @@ async function forget($: EngineInterface, word: string) {
   const file = await readMemory($)
   const drop = `- ${word.trim().toLowerCase()}`
   await $.fs.write(file.path, file.raw.split(/\r?\n/).filter(l => l.trim().toLowerCase() !== drop).join('\n'))
-}
-
-/** Appends one line to the local log of checks and answers, the newest LOG_LINES and LOG_CHARS kept. */
-async function log($: EngineInterface, entry: Record<string, unknown>) {
-  const path = `${await folder($)}/log.jsonl`
-  const lines = (await $.fs.exists(path)) ? (await $.fs.read(path)).split('\n').filter(Boolean) : []
-  lines.push(JSON.stringify({ at: new Date(await $.clock.now()).toISOString(), ...entry }))
-  const kept = lines.slice(-LOG_LINES)
-  let size = kept.reduce((n, l) => n + l.length + 1, 0)
-  while (size > LOG_CHARS && kept.length > 1) size -= kept.shift()!.length + 1
-  await $.fs.write(path, kept.join('\n') + '\n')
 }
 
 /**
@@ -463,6 +448,11 @@ function stopSpinner() {
 async function runCheck($: EngineInterface, text: string, alongside = true) {
   pause?.cancel()
   pause = undefined
+  // A check at each finished word is for Jev, at about a tenth of a second and a
+  // fraction of a cent; without Jev it would be a Haiku call per word, so Haiku
+  // checks at the pause that follows instead. (After the cancel above: the
+  // caller sets the next pause timer while this waits.)
+  if (!alongside && !(await typesafeIo($))) return
   const note = (await read($, view)).note
   // The spinner only for a check that takes a while: most answer in under a
   // tenth of a second. Fixes already shown stay, with the spinner beside them.
@@ -472,8 +462,6 @@ async function runCheck($: EngineInterface, text: string, alongside = true) {
       .catch(logFailure($, 'spinner'))
   })
   const file = await readMemory($)
-  const startedAt = await $.clock.now()
-  const cached = last?.key === keyOf(file, text, note, true)
   let result: Checked | undefined
   try {
     result = await checkOnce($, file, text, note, true, alongside)
@@ -484,10 +472,6 @@ async function runCheck($: EngineInterface, text: string, alongside = true) {
       await setView($, { busy: false })
     }
   }
-  const doneAt = await $.clock.now()
-  // Where the wait goes: the check itself, and the time since the last keystroke (pause checks only).
-  const entry = { kind: 'check', chars: text.length, ms: result?.ms ?? null, wallMs: doneAt - startedAt, sinceEditMs: doneAt - lastEditAt, by: result?.by ?? 'haiku', cached, answered: Boolean(result) }
-  if (alongside) later($, 'log', () => log($, entry))
   // The draft moved on: its own check follows.
   if ((await $.prompt.read()).text !== text) return
   // Fixes found earlier stay while their word is still there, as typed: a
@@ -773,10 +757,7 @@ export const register: Register = (on, options) => {
       for (const f of v.fixes) denied.add(pair(f))
       await setView($, { stage: 'ignored' })
       void repaint($)
-      later($, 'Esc', async () => {
-        await bump($, { kept: 1 })
-        await log($, { text: v.text, fixes: v.fixes, answer: 'ignored' })
-      })
+      later($, 'Esc', () => bump($, { kept: 1 }))
       return {}
     }
     return next(e)
@@ -813,7 +794,6 @@ export const register: Register = (on, options) => {
       await update($, view, () => IDLE)
       // With no row, nothing said the check failed: the toast does.
       if (v.stage === 'failed' && !rowShows(v)) $.ui.toast('Spelling: no answer from the checker, sent as typed')
-      later($, 'log', () => log($, { text: e.text, answer: `${v.stage}, sent as typed` }))
       return next({ ...e, context: await context([]) })
     }
     // Enter's check: the message is finished, so unlike the checks at pauses it
@@ -833,14 +813,12 @@ export const register: Register = (on, options) => {
     }
     if (!result && !shown.length) {
       $.ui.toast('Spelling: no answer from the checker in time, sent as typed')
-      later($, 'log', () => log($, { text: e.text, answer: 'no answer' }))
       return next({ ...e, context: await context([]) })
     }
     // Enter's own fixes first (its fix of a word wins, such as a capital on top), then those shown.
     const edits = placed(e.text, merged(e.text, result ? shownFixes(e.text, result, file.memory.leaveAlone) : [], shown, file.memory.leaveAlone), file.memory.leaveAlone)
     const fixes = edits.map(ed => ({ wrong: e.text.slice(ed.start, ed.end), right: ed.right }))
     if (!fixes.length) {
-      later($, 'log', () => log($, { text: e.text, answer: 'clean' }))
       return next({ ...e, context: await context([]) })
     }
     // Only a capital or a mark after the word (an end mark, a comma): applied on Enter without a toast.
@@ -848,10 +826,7 @@ export const register: Register = (on, options) => {
     const seen = rowShows(v) ? shown : []
     const unseen = fixes.filter(f => !seen.some(s => s.wrong === f.wrong && (s.right === f.right || bare(f.right) === bare(s.right))) && !markOrCapitalOnly(f))
     if (unseen.length) $.ui.toast(`Spelling fixed: ${describe(unseen)}`)
-    later($, 'Enter', async () => {
-      await bump($, { used: 1, ...(shown.length ? {} : { flagged: 1 }), ...(v.note ? { noted: 1 } : {}) })
-      await log($, { text: e.text, fixes, answer: shown.length ? 'sent fixed' : 'sent fixed on Enter', ...(v.note ? { note: v.note } : {}) })
-    })
+    later($, 'Enter', () => bump($, { used: 1, ...(shown.length ? {} : { flagged: 1 }), ...(v.note ? { noted: 1 } : {}) }))
     return next({ ...e, text: withEdits(e.text, edits), context: await context(fixes) })
   })
 }
@@ -862,7 +837,6 @@ export const register: Register = (on, options) => {
  * box is repainted. A later edit's run supersedes this one's.
  */
 async function afterEdit($: EngineInterface, text: string) {
-  lastEditAt = await $.clock.now()
   if ((await $.prompt.read()).text !== text) return
   const v = await read($, view)
   if (v.stage === 'noting') {
@@ -883,7 +857,7 @@ async function afterEdit($: EngineInterface, text: string) {
   })
   if (checkable) {
     // A word just finished (a space or mark after a letter): Jev checks it at
-    // once, with no Haiku alongside; the check after a pause still follows.
+    // once, with no Haiku alongside (none at all without Jev); the pause check follows.
     if (/[\p{L}'][\s.,;:!?]$/u.test(text)) void runCheck($, text, false).catch(logFailure($, 'word check'))
     checkWhenPaused($, text)
   } else pause?.cancel()

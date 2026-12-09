@@ -42,12 +42,14 @@ Install the spellfix plugin for me: run `claude plugin install spellfix --market
 
 With no setup, Claude Haiku checks each draft through Claude Code's own model
 access. With an optional [TypeSafe](https://typesafe.ai) key, a bundled
-dictionary and TypeSafe's Jev model check most drafts in about a tenth of a
-second, and Haiku checks only the ones Jev is unsure of.
+dictionary and TypeSafe's Jev model check each draft in about a tenth of a
+second, and Haiku's answer is used only when Jev is unsure. In the eval, Jev
+cut the median check from 0.94 s to 0.07 s and raised the prompts fixed
+exactly right from 50% to 75%.
 
 The draft and your notes for the checker go to Anthropic, and to TypeSafe if
-you give a key; nothing goes anywhere else. A log of the last 2,000 checks
-stays on your machine. [PRIVACY.md](PRIVACY.md) has exactly what each service
+you give a key; nothing goes anywhere else, and no prompt is kept on your
+machine. [PRIVACY.md](PRIVACY.md) has exactly what each service
 gets; [mod/README.md](mod/README.md) has the settings, the key options (a
 password manager among them) and the costs.
 

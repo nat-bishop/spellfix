@@ -46,9 +46,14 @@ Without a key, Claude Haiku checks every draft through Claude Code's own model
 access: on a subscription that counts toward your usage, on an API key it is
 about $0.0002 a check. With a [TypeSafe](https://typesafe.ai) key (also read
 from `TYPESAFE_API_KEY`), a bundled dictionary finds suspect words and
-TypeSafe's Jev model judges them in about a tenth of a second, for about
-$0.00002 a check; Haiku checks only the drafts Jev is unsure of. If TypeSafe
-refuses the key or is down, Haiku checks alone, and `/spellfix` says why.
+TypeSafe's Jev model judges them in about a tenth of a second. Haiku still runs
+alongside at each pause, and its answer is used only when Jev is unsure, so the
+key adds Jev's small cost rather than replacing Haiku's; what it buys is speed
+and accuracy.
+In the eval, Jev cut the median check from 0.94 s to 0.07 s, raised the
+prompts fixed exactly right from 50% to 75%, and cut wrong changes from 5.3 to
+1.2 per 100 prompts. If TypeSafe refuses the key or is down, Haiku checks
+alone, and `/spellfix` says why.
 
 ## What leaves your machine
 
@@ -56,8 +61,7 @@ refuses the key or is down, Haiku checks alone, and `/spellfix` says why.
   words and notes in `memory.md`, for Haiku's checks.
 - **To TypeSafe** (`api.typesafe.ai`), only with a key: the draft, with the
   notes in `memory.md`.
-- **Nothing else.** Kept locally in `~/.claude/spellfix/`: `memory.md`,
-  `log.jsonl` (the last 2,000 checks, with the prompt text and fixes) and
-  per-day cost counts.
+- **Nothing else.** Kept locally in `~/.claude/spellfix/`: `memory.md` and
+  per-day cost counts. No prompt is stored.
 
 More, with how to remove it all: https://github.com/nat-bishop/spellfix/blob/main/PRIVACY.md

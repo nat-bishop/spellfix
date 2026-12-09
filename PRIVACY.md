@@ -20,8 +20,10 @@ Nothing is sent anywhere else.
 In `~/.claude/spellfix/`:
 
 - `memory.md`: the words to leave alone and your notes for the checker.
-- `log.jsonl`: the last 2,000 checks, with the prompt text and the fixes.
 - `costs/`: what the checks cost, by day.
+
+No prompt is stored. (Versions before 0.5.2 kept a log of recent checks in
+`log.jsonl` there; delete it if you used one.)
 
 Your TypeSafe key, or the command that prints it, is kept in Claude Code's own
 secret storage and is never shown or logged.
