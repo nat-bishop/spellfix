@@ -95,6 +95,9 @@ let draftAnswers = new Map<string, unknown>()
 // unchanged since a pause is answered by the pause check's reply (the same
 // request), or waits on it while it runs.
 let draftReplies = new Map<string, Promise<unknown>>()
+// Haiku's changes to each sentence of the draft being written, kept for its
+// later checks: without Jev, Enter asks only about sentences not checked yet.
+let draftSentences = new Map<string, Edit[]>()
 // Whether the box is in shell mode ("!"), where nothing is checked.
 let shellMode = false
 // A draft that is plainly a shell command line, whatever the box's mode: a
@@ -201,8 +204,9 @@ async function check($: EngineInterface, text: string, memory: Memory, typing: b
   }
   if (draftAnswers.size > 5000) draftAnswers = new Map()
   if (draftReplies.size > 200) draftReplies = new Map()
+  if (draftSentences.size > 1000) draftSentences = new Map()
   // Enter waits at most ENTER_HAIKU_MS for Haiku on a word Jev cannot fix: the fixes already shown are sent all the same.
-  const result = await checkDraft(text, io, { memory, typing, config: { haikuAlongside: alongside }, jevAnswers: draftAnswers, haikuReplies: draftReplies, ...(typing ? {} : { haikuWaitMs: ENTER_HAIKU_MS }) })
+  const result = await checkDraft(text, io, { memory, typing, config: { haikuAlongside: alongside }, jevAnswers: draftAnswers, haikuReplies: draftReplies, cache: draftSentences, ...(typing ? {} : { haikuWaitMs: ENTER_HAIKU_MS }) })
   const kind: CheckKind = !typing ? 'enter' : alongside ? 'pause' : 'word'
   later($, 'cost ledger', () => record($, kind, result.calls))
   // Haiku started alongside a check Jev settled: its answer goes unused, its cost is paid.
@@ -781,7 +785,7 @@ export const register: Register = (on, options) => {
 
   // The engine emptying the box (a shell command run, a prompt sent) ends shell mode.
   on('prompt.change', async ($, e, next) => {
-    if (e.text === '') (shellMode = false), (draftAnswers = new Map()), (draftReplies = new Map())
+    if (e.text === '') (shellMode = false), (draftAnswers = new Map()), (draftReplies = new Map()), (draftSentences = new Map())
     return next(e)
   })
 

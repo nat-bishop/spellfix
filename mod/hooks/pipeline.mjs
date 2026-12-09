@@ -27,8 +27,11 @@ const SHIPPED = {
   // 'jev' | 'dictionary': flag words before Haiku and name them in its prompt.
   hints: 'none',
   hintAt: 0.5,
-  // Reuse the answers for sentences that have not changed since the last check.
-  incremental: false,
+  // Haiku alone keeps the answers for sentences checked earlier in the draft
+  // (opts.cache) and asks only about the rest: Enter after typing on waits on
+  // the new sentences alone (round 17: the slowest tenth of those waits 1.1 s ->
+  // 0.6 s, accuracy held). Alongside Jev, off.
+  incremental: true,
   // Haiku alone checks a draft in pieces of about this many characters, cut where
   // a paragraph, line or sentence ends, asked at once: Haiku thinks it over far
   // more often on a longer piece (round 17: the slowest tenth of checks 1.6 s ->
@@ -182,8 +185,8 @@ async function checkCascade(text, io, opts = {}) {
   const memory = opts.memory ?? { leaveAlone: [], notes: [] }
   const now = async () => (io.now ? await io.now() : Date.now())
   const startedAt = await now()
-  // Haiku beside Jev keeps core's pieces (round 17 measured small pieces on Haiku alone only).
-  const besideJev = { ...opts, config: { ...opts.config, pieceChars: null } }
+  // Haiku beside Jev keeps core's pieces and asks about the whole draft (round 17 measured both on Haiku alone only).
+  const besideJev = { ...opts, config: { ...opts.config, pieceChars: null, incremental: false } }
   let haiku = config.haikuAlongside ? checkHaiku(text, io, besideJev) : null
   haiku?.catch(() => {})
   let jev
@@ -344,43 +347,43 @@ async function checkHaiku(text, io, opts = {}) {
     return reply
   }
 
-  // The groups of text to send: each a run of characters, with the text before it.
-  let groups
+  // The pieces of text to send, each { start, end }; `follows` marks one
+  // straight after text checked earlier in this draft (incremental).
+  const size = config.pieceChars && !(config.pieceUpTo && text.length > config.pieceUpTo) ? config.pieceChars : undefined
+  const piecesOf = (start, end) => {
+    let at = start
+    return splitForCheck(text.slice(start, end), size).map((p, i) => ({ start: at, end: (at += p.length), follows: i === 0 && start > 0 }))
+  }
+  const units = []
+  for (let at = 0, i = 0, all = sentences(text); i < all.length; at += all[i].length, i++) units.push({ start: at, end: at + all[i].length })
+  // A sentence's key: its text without trailing space, and what the user told the checker.
+  const cacheKey = u => `${memory.leaveAlone.join(',')}\u0000${memory.notes.join('\n')}\u0000${text.slice(u.start, u.end).trimEnd()}`
   let reused = 0
   const cached = []
-  const cacheKey = u => `${memory.leaveAlone.join(',')}\u0000${memory.notes.join('\n')}\u0000${u}`
+  let groups
   if (config.incremental) {
-    const units = sentences(text)
-    const cache = opts.cache ?? new Map()
-    groups = []
-    let at = 0
-    let last = null
+    // Sentences checked earlier in this draft keep their changes (opts.cache);
+    // each run of the others is cut into pieces as a whole draft is.
+    opts.cache ??= new Map()
+    const runs = []
+    let run = null
     for (const u of units) {
-      const hit = cache.get(cacheKey(u))
-      if (hit) reused++
-      if (hit) cached.push(...hit.map(e => moved(e, at)))
-      else if (last && last.end === at) last.end += u.length
-      else groups.push((last = { start: at, end: at + u.length }))
-      if (hit) last = null
-      at += u.length
+      const hit = opts.cache.get(cacheKey(u))
+      if (!hit) {
+        if (run) run.end = u.end
+        else runs.push((run = { ...u }))
+        continue
+      }
+      reused++
+      cached.push(...hit.map(e => moved(e, u.start)))
+      run = null
     }
-    opts.cache = cache
-  } else {
-    groups = []
-    let at = 0
-    const size = config.pieceChars && !(config.pieceUpTo && text.length > config.pieceUpTo) ? config.pieceChars : undefined
-    for (const piece of splitForCheck(text, size)) {
-      groups.push({ start: at, end: at + piece.length })
-      at += piece.length
-    }
-  }
+    groups = runs.flatMap(r => piecesOf(r.start, r.end))
+  } else groups = piecesOf(0, text.length)
 
   const startedAt = await now()
   const replies = await Promise.all(
-    groups.map(g => {
-      const before = config.incremental ? sentences(text.slice(0, g.start)).slice(-2).join('') : ''
-      return ask(text.slice(g.start, g.end), before)
-    }),
+    groups.map(g => ask(text.slice(g.start, g.end), g.follows ? sentences(text.slice(0, g.start)).slice(-2).join('') : '')),
   )
   const ended = await now()
   ms += Math.max(0, ...replies.map(r => r.ms ?? ended - startedAt))
@@ -388,20 +391,12 @@ async function checkHaiku(text, io, opts = {}) {
   const edits = [...cached]
   groups.forEach((g, i) => {
     const reply = replies[i]
-    const piece = text.slice(g.start, g.end)
-    const found = reply.isAnswered ? applyFixes(piece, parseFixes(reply.text), memory.leaveAlone).edits : []
+    const found = reply.isAnswered ? applyFixes(text.slice(g.start, g.end), parseFixes(reply.text), memory.leaveAlone).edits : []
     edits.push(...found.map(e => moved(e, g.start)))
-    if (config.incremental && reply.isAnswered) {
-      // Each sentence of the group keeps its own changes, for the next check.
-      let at = g.start
-      for (const u of sentences(piece)) {
-        const mine = found
-          .map(e => moved(e, g.start))
-          .filter(e => e.start >= at && e.end <= at + u.length)
-          .map(e => moved(e, -at))
-        opts.cache.set(cacheKey(u), mine)
-        at += u.length
-      }
+    if (!config.incremental || !reply.isAnswered) return
+    // Each whole sentence of an answered piece keeps its changes for the draft's next check.
+    for (const u of units.filter(u => u.start >= g.start && u.end <= g.end)) {
+      opts.cache.set(cacheKey(u), edits.filter(e => e.start >= u.start && e.end <= u.end).map(e => moved(e, -u.start)))
     }
   })
   if (groups.length && !replies.some(r => r.isAnswered)) return { text, fixed: text, fixes: [], edits: [], calls, ms, answered: false }

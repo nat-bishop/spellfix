@@ -143,4 +143,24 @@ for (const [text, mark] of [
   assert.ok(!caps.some(c => c.start === at), 'a fix of "i" to "if" is not capitalised')
   assert.ok(caps.some(c => c.right === "I'm"), 'a lone "i\'m" still is')
 }
+// Without Jev, a draft's sentences checked at a pause keep their answers: Enter
+// after more typing asks only about the new sentence, with the one before it
+// for context, and the earlier fix still stands.
+{
+  const prompts = []
+  const io = {
+    complete: async r => {
+      prompts.push(r.prompt)
+      const fixes = r.prompt.includes('<message>\nteh') ? [{ n: 1, count: 1, right: 'the' }] : null
+      return { isAnswered: true, text: JSON.stringify({ fixes }), ms: 1 }
+    },
+    now: () => 0,
+  }
+  const cache = new Map()
+  await checkDraft('teh tests fail. Then run', io, { typing: true, cache, config: { cascade: false } })
+  const enter = await checkDraft('teh tests fail. Then run the build.', io, { typing: false, cache, config: { cascade: false } })
+  assert.equal(prompts.length, 2)
+  assert.ok(prompts[1].includes('<message>\nThen run the build.\n</message>') && prompts[1].includes('<before>\nteh tests fail. '), 'Enter asks about the new sentence alone')
+  assert.equal(enter.fixed, 'the tests fail. Then run the build.')
+}
 console.log('mod checks pass')

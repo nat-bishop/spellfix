@@ -1,6 +1,6 @@
 {
   "name": "spellfix",
-  "version": "0.5.3",
+  "version": "0.5.4",
   "description": "Fixes the typos in your prompts before they are sent: highlights each one in the prompt box as you type, and sends the fixed text on Enter",
   "author": { "name": "Nat Bishop", "url": "https://github.com/nat-bishop" },
   "homepage": "https://github.com/nat-bishop/spellfix",

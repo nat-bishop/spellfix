@@ -146,13 +146,18 @@ const REF_EXTS = ['', '.html', '.txt', '.json'];
 // --- fill these in ----------------------------------------------------------
 
 /** Return the list of input cases. Each must have a stable `id`. */
+const isTyping = set => set === 'typing' || set === 'typing-on';
+
 async function loadCases(set) {
   // SPELLFIX_ONLY=id,id,... runs a subset (a pilot); a later full run resumes past it.
   const only = process.env.SPELLFIX_ONLY ? new Set(process.env.SPELLFIX_ONLY.split(',')) : null;
   const keep = c => !only || only.has(c.id);
-  if (set === 'typing') {
-    // A case is a typing sequence: the draft at each pause, then Enter.
+  if (isTyping(set)) {
+    // A case is a typing sequence: the draft at each pause, then Enter. Every
+    // sequence's last pause holds its final text; `typing-on` drops that pause,
+    // so Enter comes after more typing (the last sentence or two).
     return JSON.parse(readFileSync(join(EVAL_DIR, 'typing.json'), 'utf8'))
+      .map(s => ({ ...s, snapshots: set === 'typing-on' ? s.snapshots.slice(0, -1) : s.snapshots }))
       .map(s => ({ ...s, prompt: s.final.text, tags: [...(s.tags ?? ['typing'])] })).filter(keep);
   }
   const file = { 1: 'cases.jsonl', 3: 'cases3.jsonl', 4: 'cases4.jsonl' }[set] ?? 'cases2.jsonl';
@@ -233,7 +238,7 @@ const sumUsage = calls => calls.length
   : undefined;
 
 async function runCase(input, ctx) {
-  if (ctx.set === 'typing') {
+  if (isTyping(ctx.set)) {
     // The draft at each pause is checked mid-typing; Enter runs its own final
     // check, as the mod does (its key differs from a pause check's), with what
     // the draft's checks keep for reuse: Jev's answers, and Haiku's replies
@@ -273,7 +278,7 @@ const partialTouched = (c, out) => (c.partial && !out.trimEnd().endsWith(c.parti
 
 /** Grade one output against the case's labels: { grade: {metric_id: number, ...} }. */
 async function gradeCase(input, run, ctx) {
-  if (ctx.set === 'typing') {
+  if (isTyping(ctx.set)) {
     // Every pause is graded against its own labels; the headline is the share
     // of pauses shown exactly right, then the text sent on Enter.
     const per = input.snapshots.map((snap, i) => ({ g: grade(snap, run.outputs[i]), touched: partialTouched(snap, run.outputs[i]) }));
@@ -353,7 +358,7 @@ function parseArgs(argv) {
   return a;
 }
 function usage() {
-  eprint('usage: node run-eval.mjs --flow DIR --variant ID [--model ID] [--reps N] [--concurrency N] [--timeout-s N (0 = no ceiling)] [--set 1|2|3|4|typing] [--approve-harness]');
+  eprint('usage: node run-eval.mjs --flow DIR --variant ID [--model ID] [--reps N] [--concurrency N] [--timeout-s N (0 = no ceiling)] [--set 1|2|3|4|typing|typing-on] [--approve-harness]');
 }
 
 // Harness integrity gate. The hillclimb loop gets this runner command
