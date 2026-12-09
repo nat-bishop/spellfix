@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict'
 import { locate, markOrCapitalOnly, place, withEdits } from '../mod/hooks/core.mjs'
 import { addTotals, byDay, checkTotals, dollars, summary } from '../mod/hooks/ledger.mjs'
-import { decide, request, suspects } from '../mod/hooks/cascade.mjs'
+import { capitals, decide, guessEnd, request, suspects } from '../mod/hooks/cascade.mjs'
 import { checkDraft, commandArgv } from '../mod/hooks/pipeline.mjs'
 
 // The key command runs without a shell: a quoted path or item name stays one argument.
@@ -101,5 +101,46 @@ assert.equal(markOrCapitalOnly({ wrong: 'teh', right: 'the' }), false)
   assert.equal(typing.fixed, 'the quiz build surprises me, as')
   const sent = await checkDraft(text, io, { typing: false })
   assert.equal(sent.fixed, 'The quiz build surprises me, as.')
+}
+// Enter on a draft unchanged since a pause is answered by the pause check's
+// Haiku reply (the same request), even one still running: one call, not two,
+// and Enter's own rules (the end mark) still apply to it.
+{
+  let calls = 0
+  let release
+  const gate = new Promise(r => (release = r))
+  const io = {
+    complete: async () => {
+      calls++
+      await gate
+      return { isAnswered: true, text: JSON.stringify({ fixes: [{ n: 1, count: 1, right: 'the' }, { n: 4, count: 1, right: 'as.' }] }), ms: 1 }
+    },
+    now: () => 0,
+  }
+  const haikuReplies = new Map()
+  const text = 'teh build surprises as'
+  const pause = checkDraft(text, io, { typing: true, haikuReplies, config: { cascade: false } })
+  const enter = checkDraft(text, io, { typing: false, haikuReplies, config: { cascade: false } })
+  release()
+  assert.equal((await pause).fixed, 'the build surprises as')
+  assert.equal((await enter).fixed, 'the build surprises as.')
+  assert.equal(calls, 1)
+}
+// The end mark code puts on a finished message: an instruction is not made a
+// question ("Don't touch the config file?"), nor a statement whose subject was
+// dropped ("can't reproduce it locally?"); "do"/"have" before an article get none.
+for (const [text, mark] of [
+  ['can you check the build', '?'], ['is the build broken again', '?'], ['any idea why this fails', '?'], ['when does the cron job run', '?'],
+  ["Don't touch the config file", '.'], ['Do NOT commit the env file', '.'], ["can't reproduce it locally", '.'], ['was working yesterday though', '.'],
+  ['when I run the tests they hang', '.'], ['could be a race condition', '.'], ['do the migration first', null], ['have a look at the logs', null],
+]) assert.equal(guessEnd(text), mark, text)
+// A lone "i" is capitalised by code, but a fix to another word ("i" meant "if") stands as it is.
+{
+  const sp = { correct: () => true, suggest: () => [] }
+  const text = "tell me i the build fails and i'm out"
+  const at = text.indexOf(' i ') + 1
+  const caps = capitals(text, sp, [{ start: at, end: at + 1, right: 'if' }])
+  assert.ok(!caps.some(c => c.start === at), 'a fix of "i" to "if" is not capitalised')
+  assert.ok(caps.some(c => c.right === "I'm"), 'a lone "i\'m" still is')
 }
 console.log('mod checks pass')

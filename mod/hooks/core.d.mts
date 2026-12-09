@@ -13,7 +13,9 @@ export declare const SCHEMA: Record<string, unknown>
 export declare const MEMORY_TEMPLATE: string
 export declare function parseMemory(md: string | undefined): Memory
 export declare function addToMemory(md: string | undefined, section: string, line: string): string
-export declare function systemFor(memory: Memory | undefined): string
+/** Haiku's instructions, with the end-mark rule unless `endRule` is false. */
+export declare function instructionsFor(style?: { endRule?: boolean }): string
+export declare function systemFor(memory: Memory | undefined, style?: { endRule?: boolean }): string
 export declare function splitForCheck(text: string, size?: number): string[]
 export declare function promptFor(text: string): string
 export declare function isCheckable(text: string): boolean

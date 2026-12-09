@@ -10,7 +10,7 @@
       "name": "spellfix",
       "source": "./mod",
       "description": "Fixes the typos in your prompts before they are sent: highlights each one in the prompt box as you type, and sends the fixed text on Enter",
-      "version": "0.5.2"
+      "version": "0.5.3"
     }
   ]
 }

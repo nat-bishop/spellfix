@@ -49,11 +49,13 @@ from `TYPESAFE_API_KEY`), a bundled dictionary finds suspect words and
 TypeSafe's Jev model judges them in about a tenth of a second. Haiku still runs
 alongside at each pause, and its answer is used only when Jev is unsure, so the
 key adds Jev's small cost rather than replacing Haiku's; what it buys is speed
-and accuracy.
-In the eval, Jev cut the median check from 0.94 s to 0.07 s, raised the
-prompts fixed exactly right from 50% to 75%, and cut wrong changes from 5.3 to
-1.2 per 100 prompts. If TypeSafe refuses the key or is down, Haiku checks
-alone, and `/spellfix` says why.
+and fewer wrong changes.
+In the eval (144 held-out prompts), Haiku alone fixed 82% of prompts exactly
+right, made 2.1 wrong changes per 100 prompts, and typically answered in 0.5 s
+(the slowest tenth in 1.3 s). With a key: 77% (a difference inside the eval's
+noise), 0.7 wrong changes per 100, and 0.07 s (the slowest tenth in 0.14 s).
+If TypeSafe refuses the key or is down, Haiku checks alone, and `/spellfix`
+says why.
 
 ## What leaves your machine
 

@@ -16,3 +16,7 @@ export type MarkSpot = { word: string; start: number; end: number; mark: string;
 export declare function spots(text: string): MarkSpot[]
 /** Capitals a finished message is missing: sentence starts and a lone "i", on top of `fixes`. */
 export declare function capitals(text: string, speller: Speller, fixes?: readonly CascadeFix[]): CascadeFix[]
+/** The message's last word, when a mark could end it and none does; null otherwise. */
+export declare function endOf(text: string): { word: string; start: number; end: number } | null
+/** The end mark code gives a finished message without one: "?", "." or null. */
+export declare function guessEnd(text: string): '.' | '?' | null

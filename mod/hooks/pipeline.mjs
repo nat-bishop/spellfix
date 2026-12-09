@@ -17,7 +17,7 @@ import {
   TIMEOUT_MS,
   withEdits,
 } from './core.mjs'
-import { capitals as jevCapitals, decide as jevDecide, request as jevCascadeRequest, spots as jevSpots, suspects as jevSuspects, THRESHOLDS } from './cascade.mjs'
+import { capitals as jevCapitals, decide as jevDecide, endOf, guessEnd, request as jevCascadeRequest, spots as jevSpots, suspects as jevSuspects, THRESHOLDS } from './cascade.mjs'
 
 // The settings the mod ships with.
 const SHIPPED = {
@@ -29,8 +29,17 @@ const SHIPPED = {
   hintAt: 0.5,
   // Reuse the answers for sentences that have not changed since the last check.
   incremental: false,
-  // While typing, leave an unfinished last word alone.
-  ignorePartial: false,
+  // Haiku alone checks a draft in pieces of about this many characters, cut where
+  // a paragraph, line or sentence ends, asked at once: Haiku thinks it over far
+  // more often on a longer piece (round 17: the slowest tenth of checks 1.6 s ->
+  // 1.3 s, accuracy held). null: core's (900). Alongside Jev, core's.
+  pieceChars: 250,
+  // Drafts longer than this keep core's pieces: each piece is another chance of
+  // a wrong change, which piles up on a very long draft. null: no limit.
+  pieceUpTo: 2000,
+  // While typing, leave an unfinished last word alone (Haiku completed it:
+  // "scri" -> "script" while the person was still typing).
+  ignorePartial: true,
   // The checking model, its effort and time limit; null: core's.
   model: null,
   effort: null,
@@ -41,6 +50,17 @@ const SHIPPED = {
   // only once Jev is unsure (cheaper, slower).
   cascade: true,
   haikuAlongside: true,
+  // Haiku's reply to a request made word for word before in the same draft
+  // (`opts.haikuReplies`): a pause's check, then Enter's on the unchanged
+  // draft, is answered by it, or joins it while it runs.
+  reuseHaiku: true,
+  // Haiku is asked to answer at once: Haiku 5.5 thinks before about a third
+  // of its answers whatever `thinking` says, and those take three times as long.
+  haste: false,
+  // The end mark of a finished message Haiku checks is code's (cascade guessEnd)
+  // and Haiku's instructions leave end marks out: Haiku left the full stop off
+  // most messages that needed one, and judging end marks made it think longer.
+  endByCode: true,
   marks: true,
   capitals: true,
 }
@@ -117,6 +137,8 @@ function sentences(text) {
 /** `x` (anything with a start and an end) moved `by` characters. */
 const moved = (x, by) => ({ ...x, start: x.start + by, end: x.end + by })
 
+const HASTE = 'Answer straight away, without thinking it over: the person is waiting to send their message.'
+
 const withHints = (prompt, hints) =>
   hints.length
     ? `${prompt}\n<maybe_misspelled>\n${hints.join(', ')}\n</maybe_misspelled>\nA spell checker flagged the words in <maybe_misspelled>. Check them first; they are not always wrong, and it misses some.`
@@ -160,7 +182,9 @@ async function checkCascade(text, io, opts = {}) {
   const memory = opts.memory ?? { leaveAlone: [], notes: [] }
   const now = async () => (io.now ? await io.now() : Date.now())
   const startedAt = await now()
-  let haiku = config.haikuAlongside ? checkHaiku(text, io, opts) : null
+  // Haiku beside Jev keeps core's pieces (round 17 measured small pieces on Haiku alone only).
+  const besideJev = { ...opts, config: { ...opts.config, pieceChars: null } }
+  let haiku = config.haikuAlongside ? checkHaiku(text, io, besideJev) : null
   haiku?.catch(() => {})
   let jev
   let sureCommas = []
@@ -201,7 +225,7 @@ async function checkCascade(text, io, opts = {}) {
       // Each piece's answers in full: the new ones and those reused.
       .map((r, i) => (known ? { ...r, answers: Object.fromEntries(Object.entries(asks[i].body.questions).map(([id, q]) => [id, r.answers?.[id] ?? known.get(keyOf(q))]).filter(([, a]) => a)) } : r))
     // The check's own time: finding suspects as well as Jev's answers.
-    const ms = (await now()) - startedAt
+    let ms = (await now()) - startedAt
     const answers = Object.assign({}, ...replies.map((r, i) => Object.fromEntries(Object.entries(r.answers ?? {}).map(([k, v]) => [asks.length > 1 ? `${i}.${k}` : k, v]))))
     // `requests`: calls Jev answered; `asked`: the questions of the check; `reused`: those answered from `opts.jevAnswers`.
     const requests = replies.filter(r => r.sent).length
@@ -224,7 +248,11 @@ async function checkCascade(text, io, opts = {}) {
     // (started alongside); past it, Jev's sure fixes are the answer.
     if (!found && opts.haikuWaitMs !== undefined && haiku && io.wait) {
       const late = Symbol('late')
-      if ((await Promise.race([haiku, io.wait(opts.haikuWaitMs).then(() => late)])) === late) found = decideAll(true)
+      if ((await Promise.race([haiku, io.wait(opts.haikuWaitMs).then(() => late)])) === late) {
+        found = decideAll(true)
+        // The wait for Haiku was part of the check's time.
+        ms = (await now()) - startedAt
+      }
     }
     if (found) {
       const edits = found.map(f => ({ start: f.start, end: f.end, right: f.right }))
@@ -234,7 +262,7 @@ async function checkCascade(text, io, opts = {}) {
   } catch (err) {
     jev = { step: 'jev', model: JEV_MODEL, ms: (await now()) - startedAt, error: String(err) }
   }
-  const h = await (haiku ?? checkHaiku(text, io, opts))
+  const h = await (haiku ?? checkHaiku(text, io, besideJev))
   const settled = { ...h, calls: [jev, ...h.calls], ms: haiku ? Math.max(jev.ms, h.ms) : jev.ms + h.ms, by: 'haiku' }
   if (!sureCommas.length || !h.answered) return settled
   // Jev's sure commas, on top of Haiku's fixes (a comma after a word Haiku fixed follows the fix).
@@ -283,7 +311,8 @@ async function checkHaiku(text, io, opts = {}) {
   }
   if (config.hints === 'dictionary') hints = io.unknownWords(candidateWords(text))
 
-  const system = systemFor(memory)
+  const style = { endRule: !config.endByCode }
+  const system = config.haste ? `${systemFor(memory, style)}\n\n${HASTE}` : systemFor(memory, style)
   const ask = async (piece, before) => {
     const request = {
       model: config.model ?? MODEL,
@@ -296,7 +325,21 @@ async function checkHaiku(text, io, opts = {}) {
       maxTokens: MAX_TOKENS,
       timeoutMs: config.timeoutMs ?? TIMEOUT_MS,
     }
-    const reply = await io.complete(request)
+    const known = config.reuseHaiku ? opts.haikuReplies : null
+    const key = known && JSON.stringify([request.model, request.effort, system, request.prompt])
+    const earlier = key && known.get(key)
+    if (earlier) {
+      // No call made: the wait is only for what is left of the earlier one.
+      const askedAt = await now()
+      const reply = await earlier
+      return { ...reply, ms: (await now()) - askedAt }
+    }
+    const pending = io.complete(request)
+    if (key) {
+      known.set(key, pending)
+      void pending.then(r => r.isAnswered || known.delete(key), () => known.delete(key))
+    }
+    const reply = await pending
     calls.push({ step: 'haiku', model: reply.model ?? config.model ?? MODEL, ms: reply.ms, usage: reply.usage, request, reply })
     return reply
   }
@@ -325,7 +368,8 @@ async function checkHaiku(text, io, opts = {}) {
   } else {
     groups = []
     let at = 0
-    for (const piece of splitForCheck(text)) {
+    const size = config.pieceChars && !(config.pieceUpTo && text.length > config.pieceUpTo) ? config.pieceChars : undefined
+    for (const piece of splitForCheck(text, size)) {
       groups.push({ start: at, end: at + piece.length })
       at += piece.length
     }
@@ -373,6 +417,19 @@ async function checkHaiku(text, io, opts = {}) {
     .map(e => (addsEnd(e) ? { ...e, right: e.right.replace(/[.?!]+$/, '') } : e))
     .filter(e => e.right !== text.slice(e.start, e.end))
     .sort((a, b) => a.start - b.start)
+  // endByCode: a finished message that stops without a mark gets code's, not Haiku's.
+  if (config.endByCode && !opts.typing && !/[.?!]$/.test(text.trimEnd())) {
+    const last = kept.find(e => e.end === lastEnd)
+    if (last) last.right = last.right.replace(/[.?!]+$/, '')
+    const mark = guessEnd(text)
+    const at = mark && endOf(text)
+    if (at) {
+      if (last) last.right += mark
+      else kept.push({ start: at.start, end: at.end, right: at.word + mark })
+    }
+    for (let i = kept.length - 1; i >= 0; i--) if (kept[i].right === text.slice(kept[i].start, kept[i].end)) kept.splice(i, 1)
+    kept.sort((a, b) => a.start - b.start)
+  }
   const fixes = kept.map(e => ({ wrong: text.slice(e.start, e.end), right: e.right }))
   return { text, fixed: withEdits(text, kept), fixes, edits: kept, calls, ms, answered: true, reusedSentences: reused, hints }
 }

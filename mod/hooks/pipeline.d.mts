@@ -7,12 +7,17 @@ export type Config = {
   hints: 'none' | 'jev' | 'dictionary'
   hintAt: number
   incremental: boolean
+  pieceChars: number | null
+  pieceUpTo: number | null
   ignorePartial: boolean
   model: string | null
   effort: string | null
   timeoutMs: number | null
   cascade: boolean
   haikuAlongside: boolean
+  reuseHaiku: boolean
+  haste: boolean
+  endByCode: boolean
   marks: boolean
   capitals: boolean
   cascadeAt?: Thresholds
@@ -74,5 +79,5 @@ export declare function jevRequest(text: string, ask: { screen: boolean; words: 
 export declare function checkDraft(
   text: string,
   io: CheckIo,
-  opts?: { memory?: Memory; config?: Partial<Config>; typing?: boolean; cache?: Map<string, Edit[]>; jevAnswers?: Map<string, unknown>; haikuWaitMs?: number },
+  opts?: { memory?: Memory; config?: Partial<Config>; typing?: boolean; cache?: Map<string, Edit[]>; jevAnswers?: Map<string, unknown>; haikuReplies?: Map<string, Promise<unknown>>; haikuWaitMs?: number },
 ): Promise<CheckResult>

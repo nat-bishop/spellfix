@@ -185,7 +185,7 @@ export function suspects(text, speller, leaveAlone = []) {
  * without one, and its last line is prose (not a list item, heading, command
  * or code). Null when there is nothing to ask.
  */
-function endOf(text) {
+export function endOf(text) {
   const trimmed = text.trimEnd()
   const lastLine = trimmed.slice(trimmed.lastIndexOf('\n') + 1).trim()
   if (!lastLine || /[.?!:;,)\]}"'`…-]$/.test(trimmed)) return null
@@ -193,6 +193,38 @@ function endOf(text) {
   const m = /(\S+)$/.exec(trimmed)
   if (!m || /[/\\_=<>{}()[\]#@$]|\w\.\w|\d/.test(m[1])) return null
   return { word: m[1], start: m.index, end: m.index + m[1].length }
+}
+
+// A last sentence opening with one of these asks, whatever follows (how does, any idea).
+const WH = /^(how|what|why|which|who|whose|whom|whats|what's|hows|how's|wheres|where's|whys|any|anything|anyone)$/
+// "when" and "where" ask only before an auxiliary (when does it run); "when I run it, it fails" is a statement.
+const WHEN = /^(when|where)$/
+// Auxiliaries ask only with their subject after them (can you, is the build);
+// without one the subject was dropped (can't reproduce it, was working yesterday).
+const AUX = /^(can|could|would|will|should|shall|is|are|was|were|do|does|did|have|has|had|may|might|am|(is|are|was|were|do|does|did|have|has|ca|wo|could|would|should)n'?t|cant|wont)$/
+const SUBJECT = /^(you|u|ya|i|we|they|it|he|she|this|that|these|those|there|someone|anyone|everyone|anything|something|everything)$/
+const DETERMINER = /^(the|a|an|my|your|our|their|his|her|its|all|some|each|every|both)$/
+
+/**
+ * The end mark code gives a finished message that stops without one, where a
+ * mark could go (endOf): "?" when its last sentence asks (a question word, or
+ * an auxiliary with its subject after it), else "."; none for a last sentence
+ * of one or two words (a greeting, a name, a sign-off), or one that could be
+ * either an instruction or a question (do the tests pass / do the migration).
+ */
+export function guessEnd(text) {
+  if (!endOf(text)) return null
+  const last = text.trimEnd().split(/(?<=[.?!])\s+|\n+/).filter(s => s.trim()).at(-1) ?? ''
+  const words = last.trim().split(/\s+/).map(w => w.replace(/[^\p{L}']/gu, '').toLowerCase())
+  if (words.length < 3) return null
+  const [first, next] = words
+  if (WH.test(first)) return '?'
+  if (WHEN.test(first)) return AUX.test(next) ? '?' : '.'
+  if (!AUX.test(first)) return '.'
+  if (SUBJECT.test(next)) return '?'
+  // "do", "don't" and "have" also open instructions (do the migration, have a look).
+  if (DETERMINER.test(next)) return /^(do|don'?t|have)$/.test(first) ? null : '?'
+  return '.'
 }
 
 /** Doubled commas and semicolons (",,") in prose: fixed by code, no question needed. */
@@ -365,6 +397,8 @@ export function capitals(text, speller, fixes = []) {
     const end = start + 1 + (m[1]?.length ?? 0)
     if (overlapsAny(ranges, start, end) || out.some(c => c.start === start)) continue
     const fixed = at(start, end)?.right ?? text.slice(start, end)
+    // A fix to another word ("i" meant "if") stands as it is, not capitalised.
+    if (!/^i('(m|ve|d|ll))?$/i.test(fixed)) continue
     out.push({ start, end, wrong: text.slice(start, end), right: 'I' + fixed.slice(1) })
   }
   return out

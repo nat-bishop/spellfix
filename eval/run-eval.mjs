@@ -168,7 +168,11 @@ async function loadCases(set) {
 const unknownWords = words => words.filter(w => !modSpeller().correct(w));
 // The speller the mod bundles, for the Jev cascade (used only when CONFIG.cascade).
 // Without a TypeSafe key, Haiku checks alone, as the mod does.
-const io = { complete: callModel, typesafe: typesafeKey ? typesafeCall : undefined, unknownWords, speller: modSpeller };
+// `wait`: Enter caps its wait for Haiku with it (pipeline haikuWaitMs), as the mod does.
+const io = { complete: callModel, typesafe: typesafeKey ? typesafeCall : undefined, unknownWords, speller: modSpeller,
+  wait: ms => new Promise(done => setTimeout(done, ms)) };
+// How long the mod's Enter waits for Haiku on a draft Jev cannot settle (register.tsx ENTER_HAIKU_MS).
+const ENTER_HAIKU_MS = 1000;
 
 // Model calls go through Claude Code's own client ($.model.complete), as the
 // mod makes them: one `claude -p` loads the transport mod for the whole run and
@@ -230,30 +234,35 @@ const sumUsage = calls => calls.length
 
 async function runCase(input, ctx) {
   if (ctx.set === 'typing') {
-    // The draft at each pause is checked mid-typing; Enter on the final draft
-    // reuses the last pause's answer when the text is the same, as the mod does.
+    // The draft at each pause is checked mid-typing; Enter runs its own final
+    // check, as the mod does (its key differs from a pause check's), with what
+    // the draft's checks keep for reuse: Jev's answers, and Haiku's replies
+    // where the pipeline keeps them (opts.haikuReplies).
     const cache = new Map();
-    // Jev's answers kept across the checks of one draft, as the mod keeps them.
     const jevAnswers = new Map();
+    const haikuReplies = new Map();
     const steps = [];
-    for (const snap of input.snapshots) steps.push(await checkOnce(snap.text, { typing: true, cache, jevAnswers }));
-    const last = input.snapshots.at(-1);
-    const enter = last.text === input.final.text ? steps.at(-1) : await checkOnce(input.final.text, { typing: false, cache, jevAnswers });
-    const haiku = steps.flatMap(s => s.haiku);
+    for (const snap of input.snapshots) steps.push(await checkOnce(snap.text, { typing: true, cache, jevAnswers, haikuReplies }));
+    const enter = await checkOnce(input.final.text, { typing: false, cache, jevAnswers, haikuReplies, haikuWaitMs: ENTER_HAIKU_MS });
+    const all = [...steps, enter];
+    const haiku = all.flatMap(s => s.haiku);
     return {
       outputs: steps.map(s => s.output), output: enter.output,
-      transcript: steps.flatMap((s, i) => [{ role: 'user', content: `--- pause ${i + 1} ---` }, ...s.transcript]),
+      transcript: [...steps.flatMap((s, i) => [{ role: 'user', content: `--- pause ${i + 1} ---` }, ...s.transcript]),
+        { role: 'user', content: '--- Enter ---' }, ...enter.transcript],
       model: haiku[0]?.model, usage: sumUsage(haiku), stop_reason: 'end_turn',
-      modelMs: steps.reduce((n, s) => n + s.ms, 0) / steps.length, calls: haiku.length,
-      jevTokens: steps.reduce((n, s) => n + s.jevTokens, 0), timedOut: steps.reduce((n, s) => n + s.timedOut, 0),
+      // `modelMs`: a pause check's mean time; `enterMs`: the wait on Enter.
+      modelMs: steps.reduce((n, s) => n + s.ms, 0) / steps.length, enterMs: enter.ms, calls: haiku.length,
+      jevTokens: all.reduce((n, s) => n + s.jevTokens, 0), timedOut: all.reduce((n, s) => n + s.timedOut, 0),
       jevAlone: steps.reduce((n, s) => n + (s.jevAlone ?? 0), 0) / steps.length,
       screened: steps.reduce((n, s) => n + s.screened, 0), reused: steps.reduce((n, s) => n + s.reused, 0),
     };
   }
-  const s = await checkOnce(input.text, { typing: Boolean(input.partial) });
+  // A finished draft is checked as on Enter with nothing checked before: its wait for Haiku capped as there.
+  const s = await checkOnce(input.text, input.partial ? { typing: true } : { typing: false, haikuWaitMs: ENTER_HAIKU_MS });
   return {
     output: s.output, transcript: s.transcript, model: s.haiku[0]?.model, usage: sumUsage(s.haiku),
-    stop_reason: s.timedOut ? 'timeout' : 'end_turn', modelMs: s.ms, calls: s.haiku.length,
+    stop_reason: s.timedOut ? 'timeout' : 'end_turn', modelMs: s.ms, enterMs: input.partial ? undefined : s.ms, calls: s.haiku.length,
     jevTokens: s.jevTokens, timedOut: s.timedOut, screened: s.screened, hints: s.hints, jevAlone: s.jevAlone ?? 0,
     flagged: s.output !== input.text ? 1 : 0,
   };
@@ -294,6 +303,7 @@ function costOf(run) {
 function perfFrom(run) {
   return {
     latency_s: run.modelMs / 1000,
+    ...(run.enterMs != null ? { enter_s: run.enterMs / 1000 } : {}),
     haiku_calls: run.calls ?? 0,
     jev_tokens: run.jevTokens ?? 0,
     jev_alone: run.jevAlone ?? 0,
