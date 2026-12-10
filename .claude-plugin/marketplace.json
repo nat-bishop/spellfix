@@ -4,13 +4,13 @@
     "name": "Nat Bishop",
     "url": "https://github.com/nat-bishop"
   },
-  "description": "spellfix: Fixes the typos in your prompts before they are sent: highlights each one in the prompt box as you type, and sends the fixed text on Enter",
+  "description": "spellfix: Fixes the typos in your prompts before they are sent: highlights each one in the prompt box when you pause, and sends the fixed text on Enter",
   "plugins": [
     {
       "name": "spellfix",
       "source": "./mod",
-      "description": "Fixes the typos in your prompts before they are sent: highlights each one in the prompt box as you type, and sends the fixed text on Enter",
-      "version": "0.5.4"
+      "description": "Fixes the typos in your prompts before they are sent: highlights each one in the prompt box when you pause, and sends the fixed text on Enter",
+      "version": "0.6.0"
     }
   ]
 }

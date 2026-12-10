@@ -1,16 +1,12 @@
 // Checks of the mod's own logic that no eval covers: where a fix lands in the
-// draft (only the appearance of its word it was found at), the cost ledger,
-// and how the TypeSafe key command is split into arguments.
+// draft (only the appearance of its word it was found at), the cost ledger, the
+// marks and capitals code adds, and what a draft's later checks reuse.
 //   node eval/check-mod.mjs
 import assert from 'node:assert/strict'
 import { locate, markOrCapitalOnly, place, withEdits } from '../mod/hooks/core.mjs'
 import { addTotals, byDay, checkTotals, dollars, summary } from '../mod/hooks/ledger.mjs'
-import { capitals, decide, guessEnd, request, suspects } from '../mod/hooks/cascade.mjs'
-import { checkDraft, commandArgv } from '../mod/hooks/pipeline.mjs'
-
-// The key command runs without a shell: a quoted path or item name stays one argument.
-assert.deepEqual(commandArgv('op read op://Private/TypeSafe/credential'), ['op', 'read', 'op://Private/TypeSafe/credential'])
-assert.deepEqual(commandArgv(`"C:\\Program Files\\Bitwarden\\bw.exe" get password 'TypeSafe key'`), ['C:\\Program Files\\Bitwarden\\bw.exe', 'get', 'password', 'TypeSafe key'])
+import { capitals, guessEnd } from '../mod/hooks/marks.mjs'
+import { checkDraft } from '../mod/hooks/pipeline.mjs'
 
 // A real-word fix changes only the appearance it was found at, even as typing goes on.
 {
@@ -34,73 +30,49 @@ assert.deepEqual(locate('its itself', [{ start: 0, end: 3, right: "it's" }]), [{
 assert.equal(markOrCapitalOnly({ wrong: 'hello', right: 'Hello,' }), true)
 assert.equal(markOrCapitalOnly({ wrong: 'teh', right: 'the' }), false)
 
-// The ledger: a check's calls counted, priced, and added up by day.
+// The ledger: a check's calls counted, priced, and added up by day, with the
+// counts of versions before 0.6.0 (which had more kinds) left out.
 {
-  const calls = [
-    { step: 'jev', usage: { input_tokens: 1000 }, requests: 1, asked: 6, reused: 4 },
-    { step: 'haiku', usage: { input_tokens: 100, output_tokens: 20, cache_read_input_tokens: 900, cache_creation_input_tokens: 0 } },
-  ]
-  const t = checkTotals('word', calls)
-  assert.deepEqual(t.checks, { word: 1, pause: 0, enter: 0 })
-  assert.deepEqual(t.jev, { requests: 1, asked: 6, reused: 4, tokens: 1000 })
-  assert.equal(t.haiku.cacheRead, 900)
-  const d = dollars(t)
-  assert.ok(Math.abs(d.jev - 1000 * 0.042e-6) < 1e-12)
-  assert.ok(Math.abs(d.haiku - (100 * 0.1e-6 + 20 * 0.5e-6 + 900 * 0.01e-6)) < 1e-12)
-  const unused = checkTotals(null, [calls[1]], { unused: true })
-  assert.equal(unused.haiku.unused, 1)
-  assert.equal(addTotals(t, unused).haiku.calls, 2)
+  const calls = [{ usage: { input_tokens: 100, output_tokens: 20, cache_read_input_tokens: 900, cache_creation_input_tokens: 0 } }, {}]
+  const t = checkTotals('pause', calls)
+  assert.deepEqual(t.checks, { pause: 1, enter: 0 })
+  assert.deepEqual(t.haiku, { calls: 1, input: 100, cacheWrite: 0, cacheRead: 900, output: 20 })
+  assert.ok(Math.abs(dollars(t) - (100 * 0.1e-6 + 20 * 0.5e-6 + 900 * 0.01e-6)) < 1e-12)
+  const old = { checks: { word: 5, pause: 1, enter: 0 }, jev: { requests: 3, tokens: 900 }, haiku: { calls: 1, unused: 1, input: 10 } }
+  assert.deepEqual(addTotals(undefined, old), { checks: { pause: 1, enter: 0 }, haiku: { calls: 1, input: 10, cacheWrite: 0, cacheRead: 0, output: 0 } })
   const days = byDay([
     { day: '2026-12-05', session: 'a', totals: t },
     { day: '2026-12-05', session: 'b', totals: t },
-    { day: '2026-12-04', session: 'a', totals: unused },
+    { day: '2026-12-04', session: 'a', totals: checkTotals('enter', calls) },
     { nonsense: true },
   ])
-  assert.equal(days.get('2026-12-05').checks.word, 2)
+  assert.equal(days.get('2026-12-05').checks.pause, 2)
   const s = summary(days, '2026-12-05')
   assert.match(s, /^today\s+2 checks/m)
-  assert.match(s, /^last 7 days\s+2 checks .*Haiku .*\(3 calls/m)
+  assert.match(s, /^last 7 days\s+3 checks .*\(3 calls/m)
   assert.match(s, /^2026-12-04 /m)
+  assert.match(s, /2 pause checks, 1 on Enter/)
 }
 
-// Shorthand is written out on Jev's yes alone (one expansion: no pick asked); a
-// lone "i" is capitalised mid-typing, but never the word still being typed.
+// A lone "i" is capitalised mid-typing, but never the word still being typed;
+// a sentence start only once the message is finished.
 {
-  const sp = { correct: () => true, suggest: () => [] }
-  const text = 'idk why, can u check ur config pls'
-  const sus = suspects(text, sp)
-  assert.deepEqual(sus.map(s => [s.word, s.why, s.cands.length]), [['idk', 'shorthand', 1], ['u', 'shorthand', 1], ['ur', 'shorthand', 2], ['pls', 'shorthand', 1]])
-  const body = request(text, sus, { model: 'm', typing: true })
-  assert.deepEqual(Object.keys(body.questions), ['m0', 'm1', 'm2', 'c2', 'm3'])
-  assert.deepEqual(Object.keys(body.questions.c2.criteria), ['your', "you're"])
-  // "u" here is judged not shorthand (a variable, say): it stays.
-  const answers = { m0: { noul: 0.98 }, m1: { noul: 0.05 }, m2: { noul: 0.97 }, c2: { choice: 'your', confidence: 0.9 }, m3: { noul: 0.99 } }
-  const fixes = decide(text, sus, answers, undefined, { typing: true })
-  assert.deepEqual(fixes.map(f => `${f.wrong}>${f.right}`), ["idk>I don't know", 'ur>your', 'pls>please'])
-  const io = { speller: () => sp, typesafe: async () => ({ answers: {} }), complete: async () => { throw new Error('unused') }, now: () => 0 }
-  const typing = await checkDraft('hello there, i think i', io, { typing: true, config: { haikuAlongside: false } })
-  assert.equal(typing.fixed, 'hello there, I think i')
-  const sent = await checkDraft('hello there, i think so.', io, { typing: false, config: { haikuAlongside: false } })
-  assert.equal(sent.fixed, 'Hello there, I think so.')
+  const io = { speller: () => ({ correct: () => true, suggest: () => [] }), complete: async () => ({ isAnswered: true, text: '{"fixes":null}', ms: 1 }), now: () => 0 }
+  assert.equal((await checkDraft('hello there, i think i', io, { typing: true })).fixed, 'hello there, I think i')
+  assert.equal((await checkDraft('hello there, i think so.', io, { typing: false })).fixed, 'Hello there, I think so.')
 }
 
-// When Haiku settles a draft that is still being typed, an end mark on its
-// last word is dropped (the sentence may go on); on Enter it stands.
+// In a draft still being typed, an end mark on its last word is dropped (the
+// sentence may go on); on Enter it stands.
 {
-  const sp = { correct: w => w !== 'qqzz', suggest: () => [] }
-  const text = 'the qqzz build surprises me, as'
   const io = {
-    speller: () => sp,
-    // Jev: sure "qqzz" is wrong, with nothing to offer: the draft goes to Haiku.
-    typesafe: async body => ({ answers: Object.fromEntries(Object.keys(body.questions).map(k => [k, k.startsWith('m') ? { noul: body.questions[k].instructions.includes('"qqzz"') ? 0.99 : 0.01 } : { choice: 'keep', confidence: 0.9 }])) }),
+    speller: () => ({ correct: w => w !== 'qqzz', suggest: () => [] }),
     complete: async () => ({ isAnswered: true, text: JSON.stringify({ fixes: [{ n: 2, count: 1, right: 'quiz' }, { n: 6, count: 1, right: 'as.' }] }), ms: 1 }),
     now: () => 0,
   }
-  const typing = await checkDraft(text, io, { typing: true })
-  assert.equal(typing.by, 'haiku')
-  assert.equal(typing.fixed, 'the quiz build surprises me, as')
-  const sent = await checkDraft(text, io, { typing: false })
-  assert.equal(sent.fixed, 'The quiz build surprises me, as.')
+  const text = 'the qqzz build surprises me, as'
+  assert.equal((await checkDraft(text, io, { typing: true })).fixed, 'the quiz build surprises me, as')
+  assert.equal((await checkDraft(text, io, { typing: false })).fixed, 'The quiz build surprises me, as.')
 }
 // Enter on a draft unchanged since a pause is answered by the pause check's
 // Haiku reply (the same request), even one still running: one call, not two,
@@ -119,8 +91,8 @@ assert.equal(markOrCapitalOnly({ wrong: 'teh', right: 'the' }), false)
   }
   const haikuReplies = new Map()
   const text = 'teh build surprises as'
-  const pause = checkDraft(text, io, { typing: true, haikuReplies, config: { cascade: false } })
-  const enter = checkDraft(text, io, { typing: false, haikuReplies, config: { cascade: false } })
+  const pause = checkDraft(text, io, { typing: true, haikuReplies })
+  const enter = checkDraft(text, io, { typing: false, haikuReplies })
   release()
   assert.equal((await pause).fixed, 'the build surprises as')
   assert.equal((await enter).fixed, 'the build surprises as.')
@@ -143,7 +115,7 @@ for (const [text, mark] of [
   assert.ok(!caps.some(c => c.start === at), 'a fix of "i" to "if" is not capitalised')
   assert.ok(caps.some(c => c.right === "I'm"), 'a lone "i\'m" still is')
 }
-// Without Jev, a draft's sentences checked at a pause keep their answers: Enter
+// A draft's sentences checked at a pause keep their answers: Enter
 // after more typing asks only about the new sentence, with the one before it
 // for context, and the earlier fix still stands.
 {
@@ -157,8 +129,8 @@ for (const [text, mark] of [
     now: () => 0,
   }
   const cache = new Map()
-  await checkDraft('teh tests fail. Then run', io, { typing: true, cache, config: { cascade: false } })
-  const enter = await checkDraft('teh tests fail. Then run the build.', io, { typing: false, cache, config: { cascade: false } })
+  await checkDraft('teh tests fail. Then run', io, { typing: true, cache })
+  const enter = await checkDraft('teh tests fail. Then run the build.', io, { typing: false, cache })
   assert.equal(prompts.length, 2)
   assert.ok(prompts[1].includes('<message>\nThen run the build.\n</message>') && prompts[1].includes('<before>\nteh tests fail. '), 'Enter asks about the new sentence alone')
   assert.equal(enter.fixed, 'the tests fail. Then run the build.')

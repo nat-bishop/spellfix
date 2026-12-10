@@ -2,7 +2,7 @@
 // node eval/compare2.mjs <flow dir> [variant ...]   (default: every variant on disk)
 // Recall: required fixes made / required. Precision: required fixes made / all
 // changes made (wrong edits count against it). Clean kept: clean cases sent
-// unchanged. Cost: each row at its model's price (PRICES), Jev at $0.042 per M input.
+// unchanged. Cost: each row at its model's price (PRICES).
 import fs from 'node:fs'
 import path from 'node:path'
 
@@ -24,7 +24,7 @@ const q = (xs, p) => { const s = [...xs].sort((a, b) => a - b); return s.length 
 const PRICES = { 'claude-haiku-5-5': [0.1, 0.5], 'claude-sonnet-5-5': [2, 10], 'claude-opus-5-5': [4, 20], 'claude-fable-5-2': [8, 40] }
 const cost = r => {
   const [i, o] = PRICES[r.model] ?? PRICES['claude-haiku-5-5']
-  return ((r.usage?.input_tokens ?? 0) * i + (r.usage?.output_tokens ?? 0) * o + (r.jev_tokens ?? 0) * 0.042) / 1e6
+  return ((r.usage?.input_tokens ?? 0) * i + (r.usage?.output_tokens ?? 0) * o) / 1e6
 }
 
 // Paired per-case difference against baseline, mean ± 1.96·sd/√n over cases.
@@ -40,7 +40,7 @@ function paired(rows, base, key) {
 
 const head = typing
   ? ['variant', 'n', 'pause exact', 'Δ base', 'sent exact', 'recall', 'precision', 'partial hits', 'haiku calls/seq', 'in tok/seq', 'p50 s', 'p95 s', '$/1k seq']
-  : ['variant', 'split', 'n', 'exact', 'Δ base (95% CI)', 'recall', 'precision', 'clean kept', 'partial hit', 'screened', 'p50 s', 'p95 s', '$/1k', 'errors']
+  : ['variant', 'split', 'n', 'exact', 'Δ base (95% CI)', 'recall', 'precision', 'clean kept', 'partial hit', 'p50 s', 'p95 s', '$/1k', 'errors']
 const out = [head]
 const base = load('baseline')
 for (const v of variants) {
@@ -65,7 +65,7 @@ for (const v of variants) {
       const partial = rows.filter(r => r.tags?.[0] === 'unfinished')
       out.push([v, name, rows.length, pct(sum('exact') / rows.length), v === 'baseline' ? '' : paired(rows, baseRows, 'exact'),
         pct(found / (found + missed)), pct(found / (found + wrong)), pct(clean.filter(r => r.grade.false_edits === 0).length / clean.length),
-        pct(partial.reduce((n, r) => n + r.grade.partial_touched, 0) / partial.length), pct(rows.reduce((n, r) => n + (r.screened ?? 0), 0) / rows.length),
+        pct(partial.reduce((n, r) => n + r.grade.partial_touched, 0) / partial.length),
         q(lat, 0.5).toFixed(2), q(lat, 0.95).toFixed(2), (1000 * rows.reduce((n, r) => n + cost(r), 0) / rows.length).toFixed(3), name === 'test' ? errs : ''])
     }
   }

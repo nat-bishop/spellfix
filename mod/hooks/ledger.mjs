@@ -3,14 +3,13 @@
 // loses another's counts, whatever profile it runs in); the summary adds the
 // files up. No IO here.
 
-// $ per token: Jev; Haiku 5.5 under 100K tokens (input, output, 5-minute cache write, cache read).
-export const PRICES = { jev: 0.042 / 1e6, haikuIn: 0.1 / 1e6, haikuOut: 0.5 / 1e6, haikuCacheWrite: 0.125 / 1e6, haikuCacheRead: 0.01 / 1e6 }
+// $ per token: Haiku 5.5 under 100K tokens (input, output, 5-minute cache write, cache read).
+export const PRICES = { haikuIn: 0.1 / 1e6, haikuOut: 0.5 / 1e6, haikuCacheWrite: 0.125 / 1e6, haikuCacheRead: 0.01 / 1e6 }
 
 /** Empty totals for a day. */
 export const emptyTotals = () => ({
-  checks: { word: 0, pause: 0, enter: 0 },
-  jev: { requests: 0, asked: 0, reused: 0, tokens: 0 },
-  haiku: { calls: 0, unused: 0, input: 0, cacheWrite: 0, cacheRead: 0, output: 0 },
+  checks: { pause: 0, enter: 0 },
+  haiku: { calls: 0, input: 0, cacheWrite: 0, cacheRead: 0, output: 0 },
 })
 
 /** `totals` with every count of `more` added (missing counts are zero). */
@@ -21,40 +20,27 @@ export function addTotals(totals, more) {
 }
 
 /**
- * The counts of one check: its kind (word: Jev at a finished word; pause: the
- * check after typing pauses or with a note; enter: Enter's final check) and the
- * calls it made (a pipeline result's `calls`). `unused`: Haiku calls whose
- * answer was not needed (run alongside Jev, which settled the draft).
+ * The counts of one check: its kind (pause: the check after typing pauses or
+ * with a note; enter: Enter's final check) and the calls it made (a pipeline
+ * result's `calls`).
  */
-export function checkTotals(kind, calls, { unused = false } = {}) {
+export function checkTotals(kind, calls) {
   const t = emptyTotals()
-  if (kind) t.checks[kind] = 1
-  for (const c of calls ?? []) {
-    if (!c) continue
-    if (c.step === 'jev') {
-      t.jev.requests += c.requests ?? (c.usage?.input_tokens ? 1 : 0)
-      t.jev.asked += c.asked ?? 0
-      t.jev.reused += c.reused ?? 0
-      t.jev.tokens += c.usage?.input_tokens ?? 0
-    } else if (c.step === 'haiku' && c.usage) {
-      t.haiku.calls += 1
-      if (unused) t.haiku.unused += 1
-      t.haiku.input += c.usage.input_tokens ?? 0
-      t.haiku.cacheWrite += c.usage.cache_creation_input_tokens ?? 0
-      t.haiku.cacheRead += c.usage.cache_read_input_tokens ?? 0
-      t.haiku.output += c.usage.output_tokens ?? 0
-    }
+  t.checks[kind] = 1
+  for (const { usage } of calls) {
+    if (!usage) continue
+    t.haiku.calls += 1
+    t.haiku.input += usage.input_tokens ?? 0
+    t.haiku.cacheWrite += usage.cache_creation_input_tokens ?? 0
+    t.haiku.cacheRead += usage.cache_read_input_tokens ?? 0
+    t.haiku.output += usage.output_tokens ?? 0
   }
   return t
 }
 
-/** Dollars: Jev's (billed by TypeSafe) and Haiku's at API prices (on a subscription, a measure of usage). */
-export function dollars(t) {
-  const h = t.haiku
-  return {
-    jev: t.jev.tokens * PRICES.jev,
-    haiku: h.input * PRICES.haikuIn + h.output * PRICES.haikuOut + h.cacheWrite * PRICES.haikuCacheWrite + h.cacheRead * PRICES.haikuCacheRead,
-  }
+/** Dollars at API prices (on a subscription, a measure of usage). */
+export function dollars({ haiku: h }) {
+  return h.input * PRICES.haikuIn + h.output * PRICES.haikuOut + h.cacheWrite * PRICES.haikuCacheWrite + h.cacheRead * PRICES.haikuCacheRead
 }
 
 /** Day files' totals by day (`YYYY-MM-DD`), summed over sessions. */
@@ -76,10 +62,9 @@ export function summary(days, today) {
     return t
   }
   const line = (label, t) => {
-    const d = dollars(t)
-    const checks = t.checks.word + t.checks.pause + t.checks.enter
+    const checks = t.checks.pause + t.checks.enter
     const cached = t.haiku.input + t.haiku.cacheRead + t.haiku.cacheWrite ? Math.round((100 * t.haiku.cacheRead) / (t.haiku.input + t.haiku.cacheRead + t.haiku.cacheWrite)) : 0
-    return `${label.padEnd(12)} ${String(checks).padStart(6)} checks  Jev ${usd(d.jev).padStart(7)} (${t.jev.requests} calls, ${t.jev.tokens.toLocaleString('en-US')} tokens)  Haiku ${usd(d.haiku).padStart(7)} at API prices (${t.haiku.calls} calls, ${cached}% cached)`
+    return `${label.padEnd(12)} ${String(checks).padStart(6)} checks  ${usd(dollars(t)).padStart(7)} (${t.haiku.calls} calls, ${cached}% cached)`
   }
   const week = over(7)
   const rows = [line('today', over(1)), line('last 7 days', week), line('last 30 days', over(30))]
@@ -92,7 +77,7 @@ export function summary(days, today) {
     ...rows,
     ...(daily.length ? ['', ...daily] : []),
     '',
-    `Last 7 days: ${week.checks.word} word checks, ${week.checks.pause} pause checks, ${week.checks.enter} on Enter; ${week.jev.reused.toLocaleString('en-US')} of ${week.jev.asked.toLocaleString('en-US')} Jev questions answered from earlier checks; ${week.haiku.unused} Haiku calls ran alongside and went unused.`,
-    'Jev is billed by TypeSafe (check its billing page for the true figure); Haiku runs on the Claude subscription and shows here at API prices, as a measure of usage.',
+    `Last 7 days: ${week.checks.pause} pause checks, ${week.checks.enter} on Enter.`,
+    'Dollars are Haiku at API prices. On a Claude subscription nothing is billed for them: they are a measure of usage.',
   ].join('\n')
 }

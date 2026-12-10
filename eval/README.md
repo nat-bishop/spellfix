@@ -18,9 +18,7 @@ node eval/check-mod.mjs
 
 ## The model eval
 
-Model calls go to Haiku under your Claude Code login. They go to TypeSafe only when
-`TYPESAFE_API_KEY` is set, or when `SPELLFIX_TYPESAFE_ENV` names an env file that
-holds it.
+Model calls go to Haiku under your Claude Code login.
 
 ```
 cd eval && npm ci && cd ..

@@ -9,9 +9,6 @@ prompts, no usage numbers, no telemetry.
   Claude Code session and account, with the notes and allowed words in your
   `memory.md`. Anthropic's terms for your Claude Code account apply:
   https://www.anthropic.com/legal/privacy
-- **TypeSafe, only if you give spellfix a TypeSafe key.** The draft and your
-  notes go to `api.typesafe.ai` for the Jev check. TypeSafe's policy:
-  https://typesafe.ai/legal/privacy-policy
 
 Nothing is sent anywhere else.
 
@@ -25,8 +22,8 @@ In `~/.claude/spellfix/`:
 No prompt is stored. (Versions before 0.5.2 kept a log of recent checks in
 `log.jsonl` there; delete it if you used one.)
 
-Your TypeSafe key, or the command that prints it, is kept in Claude Code's own
-secret storage and is never shown or logged.
+Versions before 0.6.0 could also check drafts with TypeSafe, if you gave them a
+TypeSafe key. This version has no such check and does not read the key.
 
 To remove it all, uninstall the plugin (`/plugin`) and delete
 `~/.claude/spellfix/`.

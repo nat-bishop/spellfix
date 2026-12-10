@@ -17,8 +17,6 @@ const harness = ['eval/run-eval.mjs', 'eval/grade.mjs', 'eval/transport/hooks/re
 const perf = [
   { id: 'latency_s', label: 'Check s', unit: 's' },
   { id: 'haiku_calls', label: 'Haiku calls' },
-  { id: 'jev_tokens', label: 'Jev tokens' },
-  { id: 'screened', label: 'Screened' },
   { id: 'reused', label: 'Reused' },
   { id: 'timed_out', label: 'Timed out' },
 ]

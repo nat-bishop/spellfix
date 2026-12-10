@@ -36,7 +36,6 @@ import * as core from '../mod/hooks/core.mjs';
 import * as pipeline from '../mod/hooks/pipeline.mjs';
 import { grade } from './grade.mjs';
 import { modelServer } from './model-server.mjs';
-import { typesafeCall, typesafeKey } from './typesafe.mjs';
 import { speller as modSpeller } from '../mod/hooks/speller.mjs';
 
 const EVAL_DIR = dirname(fileURLToPath(import.meta.url));
@@ -167,17 +166,7 @@ async function loadCases(set) {
   }).filter(keep);
 }
 
-// --- the ways out to the models, as the mod has them ---------------------------
-
-// Dictionary hints: the words the mod's own bundled dictionary does not know.
-const unknownWords = words => words.filter(w => !modSpeller().correct(w));
-// The speller the mod bundles, for the Jev cascade (used only when CONFIG.cascade).
-// Without a TypeSafe key, Haiku checks alone, as the mod does.
-// `wait`: Enter caps its wait for Haiku with it (pipeline haikuWaitMs), as the mod does.
-const io = { complete: callModel, typesafe: typesafeKey ? typesafeCall : undefined, unknownWords, speller: modSpeller,
-  wait: ms => new Promise(done => setTimeout(done, ms)) };
-// How long the mod's Enter waits for Haiku on a draft Jev cannot settle (register.tsx ENTER_HAIKU_MS).
-const ENTER_HAIKU_MS = 1000;
+// --- the way out to the model, as the mod has it ------------------------------
 
 // Model calls go through Claude Code's own client ($.model.complete), as the
 // mod makes them: one `claude -p` loads the transport mod for the whole run and
@@ -185,49 +174,35 @@ const ENTER_HAIKU_MS = 1000;
 // A stalled transport session is replaced and its calls resent; each replacement is printed.
 const models = modelServer(TRANSPORT, { log: m => eprint(`  [transport] ${m}`) });
 function callModel(request) { return models.complete(request); }
+const io = { complete: callModel, speller: modSpeller };
 
 /**
- * One check through the pipeline, as the mod makes it. Haiku's usage is the
- * row's; Jev's tokens are their own field (another price). A Haiku call that
- * timed out sends the prompt as typed and is scored; any other unanswered
- * call is a serving error, never a score.
+ * One check through the pipeline, as the mod makes it. A Haiku call that timed
+ * out sends the prompt as typed and is scored; any other unanswered call is a
+ * serving error, never a score.
  */
 async function checkOnce(text, opts) {
   const transcript = [];
   if (!core.isCheckable(text)) {
     transcript.push({ role: 'user', content: text }, { role: 'assistant', content: '(not checked: isCheckable is false)' });
-    return { output: text, transcript, haiku: [], jevTokens: 0, ms: 0, timedOut: 0, screened: 0, hints: 0, reused: 0 };
+    return { output: text, transcript, haiku: [], ms: 0, timedOut: 0, reused: 0 };
   }
   const r = await pipeline.checkDraft(text, io, opts);
-  const haiku = r.calls.filter(c => c.step === 'haiku');
-  for (const c of r.calls) {
-    if (c.step === 'jev') {
-      if (c.error) { const e = new Error(c.error); e.failure_class = 'serving_error'; throw e; }
-      const yes = Object.entries(c.answers ?? {}).map(([k, a]) => (a.noul != null ? `${k} ${a.noul.toFixed(2)}` : `${k} ${a.choice} (${a.confidence?.toFixed(2)})`)).join(', ');
-      transcript.push({ role: 'tool_call', name: 'jev', content: `${c.model}, ${c.usage?.input_tokens} tokens, ${c.ms} ms` },
-        { role: 'tool_result', content: yes });
-    } else {
-      if (!transcript.some(t => t.role === 'system')) transcript.push({ role: 'system', content: c.request.system });
-      transcript.push({ role: 'user', content: c.request.prompt });
-      const reply = c.reply;
-      if (!reply.isAnswered && reply.reason !== 'aborted') {
-        const e = new Error(`no answer: ${reply.reason} ${reply.status ?? ''} ${JSON.stringify(reply.error ?? '')}`.slice(0, 300));
-        e.status = reply.status ?? undefined;
-        e.failure_class = reply.reason === 'api-error' ? 'serving_error' : 'harness_error';
-        throw e;
-      }
-      transcript.push({ role: 'assistant', content: reply.isAnswered ? reply.text : `(timed out after ${reply.ms}ms: sent as typed)` });
+  for (const { request, reply } of r.calls) {
+    if (!transcript.some(t => t.role === 'system')) transcript.push({ role: 'system', content: request.system });
+    transcript.push({ role: 'user', content: request.prompt });
+    if (!reply.isAnswered && reply.reason !== 'aborted') {
+      const e = new Error(`no answer: ${reply.reason} ${reply.status ?? ''} ${JSON.stringify(reply.error ?? '')}`.slice(0, 300));
+      e.status = reply.status ?? undefined;
+      e.failure_class = reply.reason === 'api-error' ? 'serving_error' : 'harness_error';
+      throw e;
     }
+    transcript.push({ role: 'assistant', content: reply.isAnswered ? reply.text : `(timed out after ${reply.ms}ms: sent as typed)` });
   }
-  // Jev settled it: the Haiku check started alongside still ran and is paid for.
-  const alongside = r.background ? ((await r.background.catch(() => null))?.calls ?? []).filter(c => c.step === 'haiku') : [];
-  if (alongside.length) transcript.push({ role: 'tool_result', content: `(Haiku ran alongside, ${alongside.length} call(s), unused: Jev settled the draft)` });
-  transcript.push({ role: 'tool_result', content: `${r.screened ? 'Screened out by Jev. ' : ''}${r.by ? `Settled by ${r.by}. ` : ''}Fixes: ${core.describe(r.fixes) || 'none'}\n\nSent:\n${r.fixed}` });
+  transcript.push({ role: 'tool_result', content: `Fixes: ${core.describe(r.fixes) || 'none'}\n\nSent:\n${r.fixed}` });
   return {
-    output: r.fixed, transcript, haiku: [...haiku, ...alongside], jevAlone: r.by === 'jev' ? 1 : 0,
-    jevTokens: r.calls.filter(c => c.step === 'jev').reduce((n, c) => n + (c.usage?.input_tokens ?? 0), 0),
-    ms: r.ms, timedOut: haiku.some(c => !c.reply.isAnswered) ? 1 : 0, screened: r.screened ? 1 : 0,
-    hints: r.hints?.length ?? 0, reused: r.reusedSentences ?? 0,
+    output: r.fixed, transcript, haiku: r.calls, ms: r.ms,
+    timedOut: r.calls.some(c => !c.reply.isAnswered) ? 1 : 0, reused: r.reusedSentences ?? 0,
   };
 }
 
@@ -241,14 +216,12 @@ async function runCase(input, ctx) {
   if (isTyping(ctx.set)) {
     // The draft at each pause is checked mid-typing; Enter runs its own final
     // check, as the mod does (its key differs from a pause check's), with what
-    // the draft's checks keep for reuse: Jev's answers, and Haiku's replies
-    // where the pipeline keeps them (opts.haikuReplies).
+    // the draft's checks keep for reuse: each sentence's changes, and Haiku's replies.
     const cache = new Map();
-    const jevAnswers = new Map();
     const haikuReplies = new Map();
     const steps = [];
-    for (const snap of input.snapshots) steps.push(await checkOnce(snap.text, { typing: true, cache, jevAnswers, haikuReplies }));
-    const enter = await checkOnce(input.final.text, { typing: false, cache, jevAnswers, haikuReplies, haikuWaitMs: ENTER_HAIKU_MS });
+    for (const snap of input.snapshots) steps.push(await checkOnce(snap.text, { typing: true, cache, haikuReplies }));
+    const enter = await checkOnce(input.final.text, { typing: false, cache, haikuReplies });
     const all = [...steps, enter];
     const haiku = all.flatMap(s => s.haiku);
     return {
@@ -258,17 +231,15 @@ async function runCase(input, ctx) {
       model: haiku[0]?.model, usage: sumUsage(haiku), stop_reason: 'end_turn',
       // `modelMs`: a pause check's mean time; `enterMs`: the wait on Enter.
       modelMs: steps.reduce((n, s) => n + s.ms, 0) / steps.length, enterMs: enter.ms, calls: haiku.length,
-      jevTokens: all.reduce((n, s) => n + s.jevTokens, 0), timedOut: all.reduce((n, s) => n + s.timedOut, 0),
-      jevAlone: steps.reduce((n, s) => n + (s.jevAlone ?? 0), 0) / steps.length,
-      screened: steps.reduce((n, s) => n + s.screened, 0), reused: steps.reduce((n, s) => n + s.reused, 0),
+      timedOut: all.reduce((n, s) => n + s.timedOut, 0), reused: steps.reduce((n, s) => n + s.reused, 0),
     };
   }
-  // A finished draft is checked as on Enter with nothing checked before: its wait for Haiku capped as there.
-  const s = await checkOnce(input.text, input.partial ? { typing: true } : { typing: false, haikuWaitMs: ENTER_HAIKU_MS });
+  // A finished draft is checked as on Enter with nothing checked before.
+  const s = await checkOnce(input.text, { typing: Boolean(input.partial) });
   return {
     output: s.output, transcript: s.transcript, model: s.haiku[0]?.model, usage: sumUsage(s.haiku),
     stop_reason: s.timedOut ? 'timeout' : 'end_turn', modelMs: s.ms, enterMs: input.partial ? undefined : s.ms, calls: s.haiku.length,
-    jevTokens: s.jevTokens, timedOut: s.timedOut, screened: s.screened, hints: s.hints, jevAlone: s.jevAlone ?? 0,
+    timedOut: s.timedOut,
     flagged: s.output !== input.text ? 1 : 0,
   };
 }
@@ -293,15 +264,13 @@ async function gradeCase(input, run, ctx) {
   return { grade: { ...grade(input, run.output), partial_touched: partialTouched(input, run.output) } };
 }
 
-// $ per token: the checking models (input, output) and Jev, so a row's cost
-// covers every call the check paid for, the Haiku call Jev made unneeded included.
+// $ per token of the checking models (input, output).
 const PRICES = { 'claude-haiku-5-5': [0.1e-6, 0.5e-6], 'claude-sonnet-5-5': [2e-6, 10e-6], 'claude-opus-5-5': [4e-6, 20e-6] };
-const JEV_PRICE = 0.042e-6;
 function costOf(run) {
   const [pin, pout] = PRICES[run.model] ?? PRICES['claude-haiku-5-5'];
   const u = run.usage ?? {};
   return (u.input_tokens ?? 0) * pin + (u.cache_read_input_tokens ?? 0) * pin * 0.1 + (u.cache_creation_input_tokens ?? 0) * pin * 1.25
-    + (u.output_tokens ?? 0) * pout + (run.jevTokens ?? 0) * JEV_PRICE;
+    + (u.output_tokens ?? 0) * pout;
 }
 
 /** Side-channel perf fields: the check's own time (its stages in order), not claude -p's startup. */
@@ -310,11 +279,7 @@ function perfFrom(run) {
     latency_s: run.modelMs / 1000,
     ...(run.enterMs != null ? { enter_s: run.enterMs / 1000 } : {}),
     haiku_calls: run.calls ?? 0,
-    jev_tokens: run.jevTokens ?? 0,
-    jev_alone: run.jevAlone ?? 0,
     cost_usd: costOf(run),
-    screened: run.screened ?? 0,
-    hints: run.hints ?? 0,
     reused: run.reused ?? 0,
     flagged: run.flagged ?? 0,
     timed_out: run.timedOut ?? 0,

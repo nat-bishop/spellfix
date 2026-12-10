@@ -1,4 +1,4 @@
-import { expect, test } from 'claude-code/testing'
+import { expect, mock, test } from 'claude-code/testing'
 import type { TestBody } from 'claude-code/testing'
 
 import type { View } from '../types'
@@ -64,4 +64,39 @@ test('row "fixes": the row once there are fixes', { options: { row: 'fixes' } },
 
 test('row "fixes": the row while Enter waits on the check', { options: { row: 'fixes' } }, async ($, on) => {
   expect(await rowText($, on, { ...base, stage: 'checking', sendWhenDone: true })).toContain('sends when checked')
+})
+
+test('a pause asks Haiku, and Enter asks only about what was typed since and sends the fixes', async ($, on) => {
+  const clock = mock.clock(on)
+  mock.store(on)
+  mock.env(on, { USERPROFILE: 'C:/home' })
+  let draft = ''
+  const asked: string[] = []
+  on('fs.exists', () => ({ value: false }) as never)
+  on('fs.write', () => ({ value: undefined }) as never)
+  on('prompt.read', () => ({ value: { text: draft, cursor: draft.length } }) as never)
+  on('prompt.paint', () => ({ value: undefined }) as never)
+  on('prompt.edit', () => ({ text: draft, cursor: draft.length }) as never)
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+  on('model.complete', (_, e) => {
+    asked.push(e.prompt as string)
+    const fixes = /<message>\n.*\bteh\b/.test(e.prompt as string) ? [{ n: 4, count: 1, right: 'the' }] : null
+    return { value: { isAnswered: true, text: JSON.stringify({ fixes }), usage: { input_tokens: 1, output_tokens: 1 } } } as never
+  })
+  const type = async (more: string) => {
+    const before = draft
+    draft += more
+    // The laid types leave prompt.edit off the test's $; the engine has it.
+    await ($.prompt as unknown as { edit(e: unknown): Promise<unknown> }).edit({ origin: { kind: 'composer' }, text: before, cursor: before.length, start: before.length, end: before.length, inputText: more })
+    await clock.settle()
+  }
+  await type('can you fix teh build? ')
+  expect(asked.length).toBe(0)
+  await clock.advance(1000)
+  expect(asked.length).toBe(1)
+  await type('then run the tests')
+  const sent = await $.prompt.submit({ text: draft, origin: { kind: 'composer' } } as never)
+  expect(asked.length).toBe(2)
+  expect(asked[1]).toContain('<message>\nthen run the tests\n</message>')
+  expect((sent as { text: string }).text).toBe('Can you fix the build? Then run the tests.')
 })

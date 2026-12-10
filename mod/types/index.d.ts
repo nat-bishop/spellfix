@@ -21,20 +21,11 @@ export type Stage = 'idle' | 'waiting' | 'checking' | 'clean' | 'fixes' | 'ignor
  */
 export type View = { text: string; stage: Stage; fixes: Suggestion[]; note: string | null; sendWhenDone: boolean; busy?: boolean; frame: number }
 
-/**
- * Jev's last failure this session, for one key (a fingerprint of it, never
- * the key): `refused` keeps Jev off for that key, `down` skips it for a
- * minute from `at`; kept across reloads.
- */
-export type JevFailure = { key: string; status: 'down' | 'refused'; at: number; detail: string }
-
 declare module 'claude-code' {
   interface PluginState {
     spellfix: {
       /** The check of the draft, as the row above the prompt shows it. */
       view: View
-      /** Jev's last failure this session; null once it answers again. */
-      jevFailure: JevFailure | null
     }
   }
 }

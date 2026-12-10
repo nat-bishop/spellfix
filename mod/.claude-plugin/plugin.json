@@ -1,7 +1,7 @@
 {
   "name": "spellfix",
-  "version": "0.5.4",
-  "description": "Fixes the typos in your prompts before they are sent: highlights each one in the prompt box as you type, and sends the fixed text on Enter",
+  "version": "0.6.0",
+  "description": "Fixes the typos in your prompts before they are sent: highlights each one in the prompt box when you pause, and sends the fixed text on Enter",
   "author": { "name": "Nat Bishop", "url": "https://github.com/nat-bishop" },
   "homepage": "https://github.com/nat-bishop/spellfix",
   "repository": "https://github.com/nat-bishop/spellfix",
@@ -9,7 +9,6 @@
   "supportUrl": "https://github.com/nat-bishop/spellfix/issues",
   "license": "MIT",
   "keywords": ["spelling", "spellcheck", "typos", "prompt", "punctuation"],
-  "network": { "hosts": ["api.typesafe.ai"] },
   "types": "./types/index.d.ts",
   "userConfig": {
     "row": {
@@ -18,18 +17,6 @@
       "description": "always: the spelling row stays above the prompt while the check is on. fixes: it appears only when it has fixes or a message. never: no row; typos are still highlighted in the box, Esc still ignores them, Enter still sends the fixed text and a toast names the fixes (Tab notes need the row).",
       "options": ["always", "fixes", "never"],
       "default": "always"
-    },
-    "typesafe_api_key": {
-      "type": "string",
-      "title": "TypeSafe API key (optional)",
-      "description": "With a key, TypeSafe's Jev model checks most words in about a tenth of a second for a fraction of a cent. Without one, Claude Haiku checks every draft. TYPESAFE_API_KEY in the environment works too.",
-      "sensitive": true
-    },
-    "typesafe_key_command": {
-      "type": "string",
-      "title": "TypeSafe key command (optional)",
-      "description": "Instead of the key itself: a command that prints it, such as `op read op://Private/TypeSafe/credential` (1Password) or `bw get password TypeSafe` (Bitwarden). It runs without a shell when the session starts, and the first line it prints is the key. Kept with your secrets, so only you can set it.",
-      "sensitive": true
     }
   }
 }
