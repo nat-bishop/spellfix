@@ -1,0 +1,22 @@
+# The plugin's checks on Linux, macOS and Windows, on every push.
+name: checks
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  checks:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: npm install -g @anthropic-ai/claude-code@2.1.345
+      - run: claude plugin validate mod
+      - run: claude plugin validate .
+      - run: claude plugin test mod
+      - run: node eval/check-mod.mjs
