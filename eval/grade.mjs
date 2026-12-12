@@ -10,7 +10,8 @@
 //            a half fix: an edit inside a required fix it missed counts only as
 //            that miss (simplifcation swe -> simplification swe)
 // A lowercase "i" and its capital are treated alike throughout, and so is a
-// capital starting a sentence.
+// capital starting a sentence. Text that must not change at all (an agent's
+// message, a paste) is judged by `intact`, to the letter.
 
 const escape = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
@@ -20,13 +21,13 @@ function replaceWord(text, wrong, right) {
 }
 
 // A capital starting a sentence (the text's first letter, or the first after
-// ". ", "? ", "! " or a line break) counts the same as its lowercase: the
+// ". ", "? ", "! " or an empty line) counts the same as its lowercase: the
 // checker may add one or not.
 export function normalize(text) {
   return text
     .replace(/[‘’]/g, "'")
     .replace(/(?<![\p{L}\p{N}_'])i(?=('(m|ve|d|ll))?(?![\p{L}\p{N}_]))/gu, 'I')
-    .replace(/(^\s*|[.?!]["')]?\s+|\n\s*)([A-Z])(?=[a-z'])/g, (_, before, letter) => before + letter.toLowerCase())
+    .replace(/(^\s*|[.?!]["')]?\s+|\n[ \t]*\n\s*)([A-Z])(?=[a-z'])/g, (_, before, letter) => before + letter.toLowerCase())
     .replace(/\s+/g, ' ')
     .trim()
 }
@@ -139,6 +140,17 @@ export function grade(c, out) {
     no_false_edit: best.false_edits === 0 ? 1 : 0,
     ...best,
   }
+}
+
+/** Whether every one of `given` (the stretches the person did not type) is in `out` letter for letter, in order. */
+export function intact(given, out) {
+  let at = 0
+  for (const part of given) {
+    const found = out.indexOf(part, at)
+    if (found < 0) return 0
+    at = found + part.length
+  }
+  return 1
 }
 
 /** The required-fix text for case `c` (its required punctuation, then the first alternative of each fix). */

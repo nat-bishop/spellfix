@@ -7,7 +7,11 @@ prompts, no usage numbers, no telemetry.
 
 - **Anthropic.** Each draft you type is checked by Claude Haiku, through your own
   Claude Code session and account, with the notes and allowed words in your
-  `memory.md`. Anthropic's terms for your Claude Code account apply:
+  `memory.md`. The spelling check leaves out pastes, fenced code blocks and
+  lines quoted with `>`, unless they share a sentence with your own typing. In
+  Orca's chat view Haiku is also asked whether a person wrote the message, and
+  sees it (its start and end, when it is long). Anthropic's terms for your
+  Claude Code account apply:
   https://www.anthropic.com/legal/privacy
 
 Nothing is sent anywhere else.

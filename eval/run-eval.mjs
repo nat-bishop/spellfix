@@ -34,7 +34,9 @@ import { fileURLToPath } from 'node:url';
 // approach is a setting of pipeline.CONFIG, so a variant is a change there).
 import * as core from '../mod/hooks/core.mjs';
 import * as pipeline from '../mod/hooks/pipeline.mjs';
-import { grade } from './grade.mjs';
+import * as draft from '../mod/hooks/draft.mjs';
+import { given, typedDraft } from '../mod/hooks/typed.mjs';
+import { grade, intact } from './grade.mjs';
 import { modelServer } from './model-server.mjs';
 import { speller as modSpeller } from '../mod/hooks/speller.mjs';
 
@@ -145,6 +147,9 @@ const REF_EXTS = ['', '.html', '.txt', '.json'];
 // --- fill these in ----------------------------------------------------------
 
 /** Return the list of input cases. Each must have a stable `id`. */
+// A set whose cases say how each part of the message got there (cases5.jsonl,
+// and real5.jsonl, agents' own messages, which stay on this machine).
+const isArrivals = set => set === '5' || set === 'real5';
 const isTyping = set => set === 'typing' || set === 'typing-on';
 
 async function loadCases(set) {
@@ -159,11 +164,33 @@ async function loadCases(set) {
       .map(s => ({ ...s, snapshots: set === 'typing-on' ? s.snapshots.slice(0, -1) : s.snapshots }))
       .map(s => ({ ...s, prompt: s.final.text, tags: [...(s.tags ?? ['typing'])] })).filter(keep);
   }
-  const file = { 1: 'cases.jsonl', 3: 'cases3.jsonl', 4: 'cases4.jsonl' }[set] ?? 'cases2.jsonl';
+  const file = { 1: 'cases.jsonl', 3: 'cases3.jsonl', 4: 'cases4.jsonl', 5: 'cases5.jsonl', real5: 'real5.jsonl' }[set] ?? 'cases2.jsonl';
   return readFileSync(join(EVAL_DIR, file), 'utf8').trim().split('\n').map(line => {
     const c = JSON.parse(line);
+    if (isArrivals(set)) Object.assign(c, arrive(c));
     return { ...c, prompt: c.text, tags: set === '1' ? [c.kind, c.source] : [c.category, c.kind] };
   }).filter(keep);
+}
+
+/**
+ * The message case `c` sends, put in the box part by part as Claude Code reports
+ * it ("typed" a key at a time, "pasted" at once, "program" a few characters at
+ * a time, "long paste" as its placeholder), and `keep`, what the mod's own
+ * record says was not typed. A chat message (`route: 'chat'`) has no such record.
+ */
+function arrive(c) {
+  const draft = typedDraft();
+  let box = '', text = '', n = 0;
+  const put = s => { draft.edit({ text: box, start: box.length, end: box.length, inputText: s }, (box += s)); };
+  const parts = c.parts.map(([how, s]) => {
+    if (how !== 'long paste') { text += s; (how === 'typed' ? [...s] : how === 'program' ? s.match(/[^]{1,7}/g) : [s]).forEach(put); return [how, s]; }
+    put(`[Pasted text #${++n} +${s.split('\n').length - 1} lines]`);
+    const wrapped = `<pasted_content id="${n}">\n${s}\n</pasted_content id="${n}">`;
+    text += wrapped;
+    return [how, wrapped];
+  });
+  draft.change('');
+  return { text, given: parts.filter(([how]) => how !== 'typed').map(([, s]) => s), keep: c.route === 'chat' ? [] : given(draft.maskOf(text)) };
 }
 
 // --- the way out to the model, as the mod has it ------------------------------
@@ -183,11 +210,13 @@ const io = { complete: callModel, speller: modSpeller };
  */
 async function checkOnce(text, opts) {
   const transcript = [];
-  if (!core.isCheckable(text)) {
-    transcript.push({ role: 'user', content: text }, { role: 'assistant', content: '(not checked: isCheckable is false)' });
-    return { output: text, transcript, haiku: [], ms: 0, timedOut: 0, reused: 0 };
+  // The same two reasons the mod does not check a message at all.
+  const skipped = !core.isCheckable(text) ? 'isCheckable is false' : opts.keep?.length === 1 && opts.keep[0][0] === 0 && opts.keep[0][1] === text.length ? 'nothing in it was typed' : null;
+  if (skipped) {
+    transcript.push({ role: 'user', content: text }, { role: 'assistant', content: `(not checked: ${skipped})` });
+    return { output: text, answered: true, edits: [], transcript, haiku: [], ms: 0, timedOut: 0 };
   }
-  const r = await pipeline.checkDraft(text, io, opts);
+  const r = await (opts.chat ? pipeline.checkMessage : pipeline.checkDraft)(text, io, opts);
   for (const { request, reply } of r.calls) {
     if (!transcript.some(t => t.role === 'system')) transcript.push({ role: 'system', content: request.system });
     transcript.push({ role: 'user', content: request.prompt });
@@ -201,8 +230,8 @@ async function checkOnce(text, opts) {
   }
   transcript.push({ role: 'tool_result', content: `Fixes: ${core.describe(r.fixes) || 'none'}\n\nSent:\n${r.fixed}` });
   return {
-    output: r.fixed, transcript, haiku: r.calls, ms: r.ms,
-    timedOut: r.calls.some(c => !c.reply.isAnswered) ? 1 : 0, reused: r.reusedSentences ?? 0,
+    output: r.fixed, answered: r.answered, edits: r.answered ? r.edits : [], transcript, haiku: r.calls, ms: r.ms,
+    timedOut: r.calls.some(c => !c.reply.isAnswered) ? 1 : 0,
   };
 }
 
@@ -212,36 +241,103 @@ const sumUsage = calls => calls.length
     { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 })
   : undefined;
 
-async function runCase(input, ctx) {
-  if (isTyping(ctx.set)) {
-    // The draft at each pause is checked mid-typing; Enter runs its own final
-    // check, as the mod does (its key differs from a pause check's), with what
-    // the draft's checks keep for reuse: each sentence's changes, and Haiku's replies.
-    const cache = new Map();
-    const haikuReplies = new Map();
-    const steps = [];
-    for (const snap of input.snapshots) steps.push(await checkOnce(snap.text, { typing: true, cache, haikuReplies }));
-    const enter = await checkOnce(input.final.text, { typing: false, cache, haikuReplies });
-    const all = [...steps, enter];
-    const haiku = all.flatMap(s => s.haiku);
-    return {
-      outputs: steps.map(s => s.output), output: enter.output,
-      transcript: [...steps.flatMap((s, i) => [{ role: 'user', content: `--- pause ${i + 1} ---` }, ...s.transcript]),
-        { role: 'user', content: '--- Enter ---' }, ...enter.transcript],
-      model: haiku[0]?.model, usage: sumUsage(haiku), stop_reason: 'end_turn',
-      // `modelMs`: a pause check's mean time; `enterMs`: the wait on Enter.
-      modelMs: steps.reduce((n, s) => n + s.ms, 0) / steps.length, enterMs: enter.ms, calls: haiku.length,
-      timedOut: all.reduce((n, s) => n + s.timedOut, 0), reused: steps.reduce((n, s) => n + s.reused, 0),
-    };
+/**
+ * Where a person typing `text` would stop for a moment, as the typing set's
+ * sequences do: after most sentences, and partway through some. Deterministic.
+ */
+function pausesOf(text) {
+  const at = [];
+  let n = 0;
+  for (const m of text.matchAll(/[^.?!\n]+(?:[.?!]+|\n+|$)\s*/g)) {
+    const end = m.index + m[0].length;
+    const words = [...m[0].matchAll(/\S+\s+/g)];
+    // Partway through every third sentence of eight words or more.
+    if (words.length >= 8 && n % 3 === 1) { const w = words[Math.floor(words.length * 0.6)]; at.push(m.index + w.index + w[0].length); }
+    // After three sentences in five.
+    if (end < text.trimEnd().length && n % 5 < 3) at.push(end);
+    n++;
   }
+  return at;
+}
+
+/** The draft at a pause: `text` cut at `end`, with what was not typed in it. */
+const draftAt = (input, end) => ({ text: input.text.slice(0, end), keep: (input.keep ?? []).filter(([a]) => a < end).map(([a, b]) => [a, Math.min(b, end)]) });
+
+/**
+ * A draft typed with checks at its pauses, then Enter, as the mod runs them
+ * (draft.mjs): what the row shows after each pause, and the text Enter sends.
+ */
+async function typedWithPauses(pauses, final) {
+  const checks = draft.draftChecks();
+  // A check as the mod makes it, kept with its calls and transcript; a pause that asks nothing has none.
+  const NONE = { transcript: [], haiku: [], ms: 0, timedOut: 0 };
+  const recorded = got => async (text, o) => { const s = await checkOnce(text, o); got.push(s); return s.answered ? s : undefined; };
+  const steps = [];
+  let shown = [];
+  for (const d of pauses) {
+    const got = [];
+    // The row: the latest answer; with none, what it showed still stands.
+    ({ fixes: shown } = await checks.pause(recorded(got), d.text, shown, { keep: d.keep }));
+    steps.push({ ...(got[0] ?? NONE), text: d.text, shown, output: draft.fixedWith(d.text, shown, { keep: d.keep }) });
+  }
+  const got = [];
+  const opts = { keep: final.keep };
+  // Enter sends its own check's fixes; with no answer, the row's still standing.
+  const { fixes: sentFixes } = await checks.enter(recorded(got), final.text, shown, opts);
+  const enter = { ...(got[0] ?? NONE), output: draft.fixedWith(final.text, sentFixes, opts) };
+  const all = [...steps, enter];
+  const haiku = all.flatMap(x => x.haiku);
+  return {
+    pauses: steps.length, outputs: steps.map(x => x.output), output: enter.output,
+    // What the row showed at each pause, for rowCoverage; Enter's own calls.
+    rows: steps.map(x => ({ text: x.text, shown: x.shown })), enterCalls: enter.haiku.length,
+    transcript: [...steps.flatMap((x, i) => [{ role: 'user', content: `--- pause ${i + 1} ---` }, ...x.transcript]), { role: 'user', content: '--- Enter ---' }, ...enter.transcript],
+    model: haiku[0]?.model, usage: sumUsage(haiku), stop_reason: enter.timedOut ? 'timeout' : 'end_turn',
+    // `modelMs`: a pause check's mean time; `enterMs`: the wait on Enter.
+    modelMs: steps.length ? steps.reduce((n, x) => n + x.ms, 0) / steps.length : enter.ms, enterMs: enter.ms, calls: haiku.length,
+    timedOut: all.reduce((n, x) => n + x.timedOut, 0),
+    flagged: enter.output !== final.text ? 1 : 0,
+  };
+}
+
+async function runCase(input, ctx) {
+  // --mode enter: Haiku only on Enter, no check while typing.
+  if (isTyping(ctx.set) && ctx.mode === 'enter') {
+    const enter = await checkOnce(input.final.text, { typing: false });
+    return { outputs: [], output: enter.output, transcript: enter.transcript, model: enter.haiku[0]?.model, usage: sumUsage(enter.haiku), stop_reason: 'end_turn',
+      modelMs: enter.ms, enterMs: enter.ms, calls: enter.haiku.length, timedOut: enter.timedOut, reused: 0, pauses: 0 };
+  }
+  // --mode pause on a set of finished messages: checks at pauses while it is typed, then Enter, as the mod does.
+  if (!isTyping(ctx.set) && ctx.mode === 'pause' && input.route !== 'chat' && !input.partial)
+    return typedWithPauses(pausesOf(input.text).map(end => draftAt(input, end)), { text: input.text, keep: input.keep ?? [] });
+  // The typing set: each pause its draft as typed, checked mid-typing; then Enter.
+  if (isTyping(ctx.set)) return typedWithPauses(input.snapshots.map(s => ({ text: s.text, keep: [] })), { text: input.final.text, keep: [] });
   // A finished draft is checked as on Enter with nothing checked before.
-  const s = await checkOnce(input.text, { typing: Boolean(input.partial) });
+  const s = await checkOnce(input.text, { typing: Boolean(input.partial), keep: input.keep, chat: input.route === 'chat' });
   return {
     output: s.output, transcript: s.transcript, model: s.haiku[0]?.model, usage: sumUsage(s.haiku),
     stop_reason: s.timedOut ? 'timeout' : 'end_turn', modelMs: s.ms, enterMs: input.partial ? undefined : s.ms, calls: s.haiku.length,
     timedOut: s.timedOut,
     flagged: s.output !== input.text ? 1 : 0,
   };
+}
+
+/**
+ * How much of what was due the row showed, over a draft's pauses: at each, the
+ * labelled typos already typed (`due`), and those of them the row showed
+ * (`shown`, by their misspelt word). Pauses fall after a word, never inside one.
+ */
+function rowCoverage(input, rows) {
+  const wordIn = (text, w) => new RegExp(`(?<![\\p{L}\\p{N}_'’])${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}_])`, 'u').test(text);
+  let due = 0, shown = 0;
+  for (const r of rows ?? []) {
+    for (const [wrong] of input.fixes ?? []) {
+      if (!wordIn(r.text, wrong)) continue;
+      due++;
+      if (r.shown.some(f => f.wrong.toLowerCase() === wrong.toLowerCase() || wrong.toLowerCase().includes(f.wrong.toLowerCase()))) shown++;
+    }
+  }
+  return { row_due: due, row_shown: shown };
 }
 
 /** Whether `out` still ends with the case's unfinished word, untouched. */
@@ -252,16 +348,25 @@ async function gradeCase(input, run, ctx) {
   if (isTyping(ctx.set)) {
     // Every pause is graded against its own labels; the headline is the share
     // of pauses shown exactly right, then the text sent on Enter.
-    const per = input.snapshots.map((snap, i) => ({ g: grade(snap, run.outputs[i]), touched: partialTouched(snap, run.outputs[i]) }));
+    const per = (ctx.mode === 'enter' ? [] : input.snapshots).map((snap, i) => ({ g: grade(snap, run.outputs[i]), touched: partialTouched(snap, run.outputs[i]) }));
     const sent = grade(input.final, run.output);
+    if (!per.length) return { grade: { pause_exact: 0, sent_exact: sent.exact, found: sent.found, missed: sent.missed, false_edits: sent.false_edits, partial_touched: 0 } };
     const total = k => per.reduce((n, p) => n + p.g[k], 0);
     return { grade: {
       pause_exact: total('exact') / per.length, sent_exact: sent.exact,
       found: total('found'), missed: total('missed'), false_edits: total('false_edits'),
+      sent_found: sent.found, sent_missed: sent.missed, sent_false_edits: sent.false_edits,
       partial_touched: per.reduce((n, p) => n + p.touched, 0),
     } };
   }
-  return { grade: { ...grade(input, run.output), partial_touched: partialTouched(input, run.output) } };
+  if (isArrivals(ctx.set)) {
+    // `as_sent`: for a message that needs nothing, not a letter changed.
+    const g = grade(input, run.output);
+    const kept = intact(input.given, run.output);
+    const asSent = run.output === input.text ? 1 : 0;
+    return { grade: { ...g, exact: input.kind === 'same' ? asSent : g.exact && kept, given_intact: kept, as_sent: asSent } };
+  }
+  return { grade: { ...grade(input, run.output), partial_touched: partialTouched(input, run.output), ...(run.rows ? rowCoverage(input, run.rows) : {}) } };
 }
 
 // $ per token of the checking models (input, output).
@@ -279,8 +384,10 @@ function perfFrom(run) {
     latency_s: run.modelMs / 1000,
     ...(run.enterMs != null ? { enter_s: run.enterMs / 1000 } : {}),
     haiku_calls: run.calls ?? 0,
+    ...(run.enterCalls != null ? { enter_calls: run.enterCalls } : {}),
     cost_usd: costOf(run),
     reused: run.reused ?? 0,
+    pauses: run.pauses ?? 0,
     flagged: run.flagged ?? 0,
     timed_out: run.timedOut ?? 0,
     output: run.output,
@@ -292,7 +399,7 @@ function perfFrom(run) {
 function parseArgs(argv) {
   const a = { flow: '.claude/hillclimb/spellfix', variant: 'baseline',
               model: undefined, reps: 1, concurrency: 30, timeoutS: 180, set: '2',
-              approveHarness: false };
+              approveHarness: false, mode: null };
   // A flag at the end of argv would otherwise consume undefined - which for
   // --model equals the default and silently disables the served-model check.
   const val = (i) => { if (argv[i] === undefined) { eprint(`missing value for ${argv[i - 1]}`); usage(); process.exit(2); } return argv[i]; };
@@ -306,9 +413,11 @@ function parseArgs(argv) {
     else if (k === '--timeout-s') a.timeoutS = +val(++i);
     else if (k === '--set') a.set = val(++i);
     else if (k === '--approve-harness') a.approveHarness = true;
+    else if (k === '--mode') a.mode = val(++i);
     else if (k === '-h' || k === '--help') { usage(); process.exit(0); }
     else { eprint(`unknown argument: ${k}`); usage(); process.exit(2); }
   }
+  if (a.mode !== null && a.mode !== 'pause' && a.mode !== 'enter') { eprint(`--mode must be pause or enter, got '${a.mode}'`); usage(); process.exit(2); }
   if (!/^(baseline|v[1-9]\d*)$/.test(a.variant)) {
     // The report only reads directories named 'baseline' or 'v<N>' - any other
     // name runs to completion but spends the pass into a directory the Summary,
@@ -323,7 +432,7 @@ function parseArgs(argv) {
   return a;
 }
 function usage() {
-  eprint('usage: node run-eval.mjs --flow DIR --variant ID [--model ID] [--reps N] [--concurrency N] [--timeout-s N (0 = no ceiling)] [--set 1|2|3|4|typing|typing-on] [--approve-harness]');
+  eprint('usage: node run-eval.mjs --flow DIR --variant ID [--model ID] [--reps N] [--concurrency N] [--timeout-s N (0 = no ceiling)] [--set 1|2|3|4|5|real5|typing|typing-on] [--mode pause|enter] [--approve-harness]');
 }
 
 // Harness integrity gate. The hillclimb loop gets this runner command

@@ -1,17 +1,10 @@
 import type { Edit, Fix, Memory } from './core.mjs'
 
 export type Config = {
-  incremental: boolean
   pieceChars: number | null
   pieceUpTo: number | null
-  ignorePartial: boolean
-  model: string | null
-  effort: string | null
-  timeoutMs: number | null
-  reuseHaiku: boolean
-  haste: boolean
-  endByCode: boolean
-  capitals: boolean
+  tailChars: number | null
+  pauseGrowth: number | null
 }
 export declare const CONFIG: Config
 export declare const VARIANT: Partial<Config>
@@ -39,10 +32,11 @@ export type CheckResult = {
   calls: Call[]
   ms: number
   answered: boolean
-  reusedSentences?: number
 }
 export declare function checkDraft(
   text: string,
   io: CheckIo,
-  opts?: { memory?: Memory; config?: Partial<Config>; typing?: boolean; cache?: Map<string, Edit[]>; haikuReplies?: Map<string, Promise<unknown>> },
+  opts?: { memory?: Memory; config?: Partial<Config>; typing?: boolean; keep?: readonly [number, number][]; haikuReplies?: Map<string, unknown> },
 ): Promise<CheckResult>
+/** checkDraft for a whole message that may not be the person's own: one software wrote is left as it came. */
+export declare const checkMessage: typeof checkDraft

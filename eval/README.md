@@ -39,11 +39,17 @@ changed before you pass it.
 | 2 | `cases2.jsonl` | the first set plus harder kinds: garbled, capitals, long, names, real-word slips, unfinished drafts |
 | 3 | `cases3.jsonl` | a held-out hard set, labelled by two labellers |
 | 4 | `cases4.jsonl` | very long prompts and drafts cut off mid-sentence |
+| 5 | `cases5.jsonl` | how text got there: pastes, messages from other agents and programs, typing around a paste |
 | typing | `typing.json` | typing sequences: the draft at each pause, then the prompt as sent |
 
 Each case lists required fixes, which must be made, and optional ones, which may
 or may not be. Any other change counts as a wrong edit (`grade.mjs`).
 `node eval/check-grader.mjs` checks the grader itself.
+
+Set 5 has its own flow (`node eval/init-flow5.mjs`, `--flow
+.claude/hillclimb/spellfix-5 --set 5`) and its own report
+(`node eval/compare5.mjs .claude/hillclimb/spellfix-5`). A message that should
+not change is graded to the letter there.
 
 A variant is a change to `CONFIG` in `pipeline.mjs`. To set one and record it:
 

@@ -55,21 +55,30 @@ const LOWERCASE_ON_PURPOSE = /^(git|gh|npm|npx|pnpm|yarn|bun|node|deno|cd|ls|cat
 
 /**
  * Capitals a finished message is missing, each `{ start, end, wrong, right }`:
- * the first letter of the message and of each sentence after ". ", "? " or
- * "! ", when that word is an ordinary dictionary word typed in lowercase (not
- * code, a path, a command or a name the speller does not know), and a lone
- * "i" (i, i'm, i've, i'll, i'd). `fixes` are the changes already made: a
- * capital goes on top of a fix of the same word.
+ * the first letter of the message, of each sentence after ". ", "? " or "! "
+ * (not "..."), and of each paragraph (a line break alone starts no sentence:
+ * text wrapped at a fixed width breaks in the middle of them; nor does a
+ * paragraph after a code block or a paste that a sentence was left open for),
+ * when that word is an ordinary dictionary word typed in lowercase (not code, a
+ * path, a file, a command or a name the speller does not know), and a lone "i"
+ * (i, i'm, i've, i'll, i'd) that is no index in code. `fixes` are the changes
+ * already made: a capital goes on top of a fix of the same word.
  */
 export function capitals(text, speller, fixes = []) {
   const ranges = protectedRanges(text)
   const out = []
   const at = (start, end) => fixes.find(f => f.start === start && f.end === end)
-  for (const m of text.matchAll(/(^|[.?!]["')]?\s+|\n\s*)([a-z][a-z']*)(?=[\s,.;:!?)]|$)/g)) {
+  /** Whether the text at `start` goes on with a sentence begun before a code block or a paste. */
+  const goesOn = start => {
+    const block = ranges.find(r => r[1] <= start && !text.slice(r[1], start).trim())
+    const before = block ? text.slice(0, block[0]).trimEnd() : ''
+    return before !== '' && !/[.?!:]["')]?$/.test(before)
+  }
+  for (const m of text.matchAll(/(^\s*|(?<!\.)[.?!]["')]?\s+|\n[ \t]*\n\s*)([a-z][a-z']*)(?=[,.;:!?)]*(?:\s|$))/g)) {
     const start = m.index + m[1].length
     const word = m[2]
     const end = start + word.length
-    if (overlapsAny(ranges, start, end) || LOWERCASE_ON_PURPOSE.test(word)) continue
+    if (overlapsAny(ranges, start, end) || LOWERCASE_ON_PURPOSE.test(word) || goesOn(start)) continue
     // A list item, a heading or a quoted line keeps its own case.
     const line = text.slice(text.lastIndexOf('\n', start - 1) + 1, start)
     if (/^\s*([-*+>#|]|\d+[.)])/.test(line)) continue
@@ -77,7 +86,7 @@ export function capitals(text, speller, fixes = []) {
     if (!/^[a-z]/.test(fixed) || !speller.correct(fixed.replace(/[^A-Za-z']/g, ''))) continue
     out.push({ start, end, wrong: word, right: fixed[0].toUpperCase() + fixed.slice(1) })
   }
-  for (const m of text.matchAll(/(?<![\p{L}\p{N}_'])i(?=('(m|ve|d|ll))?(?![\p{L}\p{N}_']))/gu)) {
+  for (const m of text.matchAll(/(?<=^|[\s"'(\u2014-])i(?=('(m|ve|d|ll))?["',.;:!?)\u2026\u2014-]*(?:\s|$))(?!\s*[=+*<>])/gu)) {
     const start = m.index
     const end = start + 1 + (m[1]?.length ?? 0)
     if (overlapsAny(ranges, start, end) || out.some(c => c.start === start)) continue

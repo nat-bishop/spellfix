@@ -1,6 +1,6 @@
 {
   "name": "spellfix",
-  "version": "0.6.0",
+  "version": "0.9.0",
   "description": "Fixes the typos in your prompts before they are sent: highlights each one in the prompt box when you pause, and sends the fixed text on Enter",
   "author": { "name": "Nat Bishop", "url": "https://github.com/nat-bishop" },
   "homepage": "https://github.com/nat-bishop/spellfix",
@@ -11,6 +11,13 @@
   "keywords": ["spelling", "spellcheck", "typos", "prompt", "punctuation"],
   "types": "./types/index.d.ts",
   "userConfig": {
+    "checks": {
+      "type": "string",
+      "title": "When the draft is checked",
+      "description": "pauses: whenever you pause typing, so typos are marked before you send and Enter seldom waits. enter: only when you press Enter: a third to half the cost, but Enter waits on the check (about half a second, two on long drafts), nothing is marked before you send, and a toast names the fixes.",
+      "options": ["pauses", "enter"],
+      "default": "pauses"
+    },
     "row": {
       "type": "string",
       "title": "Row above the prompt",

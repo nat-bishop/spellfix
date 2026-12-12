@@ -8,6 +8,9 @@ Each typo is highlighted in the prompt box when you pause, and Enter sends the
 fixed text. A last word you may still be typing is checked on Enter. Code,
 paths, URLs, identifiers and quoted text are left alone.
 
+Only what you type is changed. Text that arrives all at once is sent as it came:
+a paste, dictation, or a message another program writes into the terminal.
+
 ## Install
 
 In a Claude Code session:
@@ -36,16 +39,21 @@ Install the spellfix plugin for me: run `claude plugin install spellfix --market
 - **Tab** adds a note for the checker, such as "Kubernetes is spelled that way on purpose".
 - **Esc** ignores the fixes, so Enter sends what you typed.
 
+In the chat view of Orca, which has a message box of
+its own, there are no highlights and no row: the message is fixed as it is sent.
+The chat still shows what you typed; Claude gets the fixed text.
+
 `/spellfix` shows what it has done and lists its commands: `on`, `off`,
-`allow <word>`, `note <text>`, `cost` and more.
+`allow <word>`, `note <text>`, `cost` and more. `/spellfix checks enter` checks
+only when you press Enter: cheaper, but Enter waits on the check.
 
 ## How it checks, and what leaves your machine
 
 Claude Haiku checks each draft when you pause and when you press Enter, through
 Claude Code's own model access, so there is no key to set up. In the eval (144
 held-out prompts) it fixed 82% exactly right. A check typically takes 0.5 s (the
-slowest tenth, 1.3 s), and Enter waits only for what you typed since the last
-check.
+slowest tenth, 1.3 s), and Enter waits only for the part of the draft
+changed since the last check.
 
 The draft and your notes for the checker go to Anthropic; nothing goes anywhere
 else, and no prompt is kept on your machine. [PRIVACY.md](PRIVACY.md) has the
