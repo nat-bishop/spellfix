@@ -9,7 +9,7 @@ const ROW = {
   props: { isWorking: false, hasSurvey: false, bodyColumns: 100 },
 } as const
 
-const base: View = { text: 'can you fix teh build', stage: 'idle', fixes: [], note: null, sendWhenDone: false, frame: 0 }
+const base: View = { text: 'can you fix teh build', stage: 'idle', fixes: [], sendWhenDone: false, frame: 0 }
 
 /** The row's text with the check in `view`. */
 async function rowText($: Parameters<TestBody>[0], on: Parameters<TestBody>[1], view: View) {
@@ -37,7 +37,7 @@ for (const view of states) {
     expect(text.indexOf('spelling')).toBe(2)
     // Keys, where there are any, start at the same column in every state.
     const keys = text.indexOf('⏎')
-    if (keys >= 0) expect(keys).toBe(99 - '⏎ send fixed · tab note · esc ignore'.length)
+    if (keys >= 0) expect(keys).toBe(99 - '⏎ send fixed · esc ignore'.length)
   })
 }
 
@@ -123,14 +123,14 @@ test('a pause asks Haiku, and Enter asks again about the piece typed into since 
   const sent = await s.enter()
   expect(s.asked.length).toBe(2)
   expect(s.asked[1]).toContain('<message>\ncan you fix teh build? then run the tests\n</message>')
-  expect(sent).toBe('Can you fix the build? Then run the tests.')
+  expect(sent).toBe('can you fix the build? then run the tests.')
 })
 
 test('Enter on a draft unchanged since the pause asks nothing more', async ($, on) => {
   const s = session($, on)
   await s.type('can you fix teh build')
   await s.clock.advance(1000)
-  expect(await s.enter()).toBe('Can you fix the build?')
+  expect(await s.enter()).toBe('can you fix the build?')
   expect(s.asked.length).toBe(1)
 })
 
@@ -139,7 +139,7 @@ test('checks on Enter only: a pause asks nothing, and Enter asks once and sends 
   await s.type('can you fix teh build')
   await s.clock.advance(1000)
   expect(s.asked.length).toBe(0)
-  expect(await s.enter()).toBe('Can you fix the build?')
+  expect(await s.enter()).toBe('can you fix the build?')
   expect(s.asked.length).toBe(1)
 })
 
@@ -163,7 +163,7 @@ test('typed words around a paste are fixed and the paste is not', async ($, on) 
   await s.type('look at teh log: ')
   await s.insert('teh build failed at step two')
   await s.type(' and fix teh cause')
-  expect(await s.enter()).toBe('Look at the log: teh build failed at step two and fix the cause.')
+  expect(await s.enter()).toBe('look at the log: teh build failed at step two and fix the cause.')
 })
 
 test('a long paste, written out when the prompt is sent, is neither asked about nor changed', async ($, on) => {
@@ -172,13 +172,13 @@ test('a long paste, written out when the prompt is sent, is neither asked about 
   await s.type('look at teh log ')
   await s.insert('[Pasted text #1 +2 lines]')
   await s.type(' and fix teh cause')
-  expect(await s.enter('look at teh log ' + paste + ' and fix teh cause')).toBe('Look at the log ' + paste + ' and fix the cause.')
+  expect(await s.enter('look at teh log ' + paste + ' and fix teh cause')).toBe('look at the log ' + paste + ' and fix the cause.')
   expect(s.asked.join('\n')).not.toContain('second line')
 })
 
 test('a message a person sent in an Orca chat is fixed, and one software sent is not', async ($, on) => {
   const s = session($, on, { CLAUDE_CODE_ENTRYPOINT: 'orca' })
-  expect(await s.message('can you fix teh build', 'sdk')).toBe('Can you fix the build?')
+  expect(await s.message('can you fix teh build', 'sdk')).toBe('can you fix the build?')
   const mail = '──── From: WORKER (term_1) (status) ────\nSubject: teh build\nteh build is fixed'
   expect(await s.message(mail, 'sdk')).toBe(mail)
 })

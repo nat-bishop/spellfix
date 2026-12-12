@@ -21,7 +21,11 @@ Nothing is sent anywhere else.
 In `~/.claude/spellfix/`:
 
 - `memory.md`: the words to leave alone and your notes for the checker.
-- `costs/`: what the checks cost, by day.
+- `costs/`: what the checks cost, one file per day and Claude Code session,
+  named by the session's id.
+
+In Claude Code's own plugin storage: whether the check is on, and counts of
+checks, fixes sent and fixes ignored (what `/spellfix` shows).
 
 No prompt is stored. (Versions before 0.5.2 kept a log of recent checks in
 `log.jsonl` there; delete it if you used one.)

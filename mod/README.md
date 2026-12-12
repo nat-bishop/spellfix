@@ -1,24 +1,46 @@
 # spellfix
 
-Checks the spelling and punctuation of the prompts you type into Claude Code.
+Fixes the typos in your Claude Code prompts before they're sent.
+
 Each typo is highlighted in the prompt box when you pause, and Enter sends the
 fixed text. A last word you may still be typing is checked on Enter. Code,
-paths, URLs, identifiers, quoted text and shell commands are left alone. So is everything you did not
-type: a paste, dictation, or a message another program writes into the terminal.
-In Orca's chat view the message is fixed as it is sent, with no highlights. Pictures and the setup prompt: https://github.com/nat-bishop/spellfix
+paths, URLs, identifiers, quoted text and shell commands are left alone.
+
+Only what you type is changed. Text that arrives all at once is sent as it came:
+a paste, dictation, or a message another program writes into the terminal.
+
+## Install
+
+In a Claude Code session:
 
 ```
 /plugin install spellfix --marketplace nat-bishop/spellfix
 ```
 
-## Keys and commands
+Answer `y` to add the marketplace. spellfix is a mod (a hooks module), so it
+needs a Claude Code build with mods; it is tested on 2.1.345.
 
-Enter sends the prompt with the fixes; Tab adds a note for the checker; Esc
-ignores the fixes.
+<details>
+<summary>Or paste this and let Claude Code set it up</summary>
+
+```
+Install the spellfix plugin for me: run `claude plugin install spellfix --marketplace nat-bishop/spellfix`. Ask whether its row above the prompt should show always, only with fixes, or never, and save that as `row` with `claude plugin configure spellfix@spellfix --values-stdin`. Then tell me to run /reload-plugins.
+```
+
+</details>
+
+## Using it
+
+- **Enter** sends the prompt with the fixes.
+- **Esc** ignores the fixes, so Enter sends what you typed.
+
+In the chat view of Orca, which has a message box of its own, there are no
+highlights and no row: the message is fixed as it is sent. The chat still shows
+what you typed; Claude gets the fixed text.
 
 | Command | What it does |
 | --- | --- |
-| `/spellfix` | Shows the settings, how the check is doing and what it has done. |
+| `/spellfix` | Shows the settings and what the check has done. |
 | `/spellfix on`, `off` | Turns the check on or off. |
 | `/spellfix checks pauses\|enter` | Checks when you pause and on Enter, or on Enter only. |
 | `/spellfix row always\|fixes\|never` | When the row above the prompt shows. |
@@ -29,39 +51,39 @@ ignores the fixes.
 The words and notes are kept in `~/.claude/spellfix/memory.md`, which you can
 edit.
 
-## Settings
+The two settings are asked at install, and are in `/config` afterwards:
 
-Asked at install; afterwards in `/config`.
+- **Checks**: `pauses` (default: whenever you pause typing, and on Enter), or
+  `enter` (on Enter only: about a third of the cost on long drafts, a little
+  less on one-line prompts; but Enter waits on the check, nothing is
+  highlighted before you send, and a toast names the fixes).
+- **Row**: `always` (default), `fixes` (only when there are fixes), or `never`
+  (typos are still highlighted, and a toast names the fixes Enter made).
 
-- **Checks** (`checks`): `pauses` (default: whenever you pause typing, and on
-  Enter), or `enter` (on Enter only: a third to half the cost, but Enter waits
-  on the check, about half a second, and nothing is highlighted before you
-  send; a toast names the fixes).
-- **Row** (`row`): `always` (default), `fixes` (only when there are fixes), or
-  `never` (typos are still highlighted, and a toast names the fixes Enter made).
-
-## Speed, accuracy and cost
+## How it checks, and what leaves your machine
 
 Claude Haiku checks the draft when you pause and when you press Enter, through
-Claude Code's own model access: on a subscription that counts toward your usage,
-on an API key it is about $0.0001 a check. The draft goes in pieces, and a
-piece already checked is not sent again, so Enter waits only for the piece
-you changed since. On a long draft (over 2,000 characters) a pause checks
-only what was typed since the last check, once there is enough of it. Pastes,
-fenced code blocks and lines quoted with `>` are not sent, unless they share a
-sentence with your own typing: they are never changed.
+Claude Code's own model access, so there is no key to set up. On a subscription
+that counts toward your usage; at API prices it is about $0.0001 for a short
+prompt and $0.003 for a draft of several thousand characters. The
+draft goes in pieces, and a piece already checked is not sent again, so Enter
+waits only for the piece you changed since. Pastes, fenced code blocks and lines
+quoted with `>` are not sent, unless they share a sentence with your own typing,
+and are never changed. If Haiku gives no answer within 6 s, the prompt goes out
+with only the fixes already shown.
 
-In the eval (144 held-out prompts), it fixed 82% of prompts exactly right and
-made 2.1 wrong changes per 100 prompts. A check typically took 0.5 s (the
-slowest tenth, 1.3 s). If Haiku gives no answer within 6 s, the prompt goes
-out with only the fixes already shown.
+On the eval's 113 everyday prompts, typed with pauses as the mod checks them,
+it sent 83% exactly right, with 1.8 wrong changes per 100 prompts, and Enter
+waited 0.5 s for the middle prompt (1.2 s for the slowest tenth). Harder and
+much longer prompts score lower; [eval/README.md](https://github.com/nat-bishop/spellfix/blob/main/eval/README.md) has every
+set. The mod was tuned on these prompts and on real ones that are not
+published, so they are not held out.
 
-## What leaves your machine
+The draft and your notes for the checker go to Anthropic; nothing goes anywhere
+else, and no prompt is kept on your machine. [PRIVACY.md](https://github.com/nat-bishop/spellfix/blob/main/PRIVACY.md) has the
+details.
 
-- **To Anthropic**, through Claude Code: the draft you are typing, with the
-  words and notes in `memory.md`, for Haiku's checks (the spelling check
-  leaves out pastes, fenced code and quoted lines).
-- **Nothing else.** Kept locally in `~/.claude/spellfix/`: `memory.md` and
-  per-day cost counts. No prompt is stored.
 
-More, with how to remove it all: https://github.com/nat-bishop/spellfix/blob/main/PRIVACY.md
+## License
+
+MIT.

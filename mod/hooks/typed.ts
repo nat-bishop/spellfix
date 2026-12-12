@@ -15,16 +15,18 @@ const PAST = 20
 // What a long paste looks like in the box; the sent prompt holds the text itself.
 const PLACEHOLDER = /\[Pasted text #\d+[^\]\n]*\]/g
 
+type Draft = { text: string; mask: string }
+
 /** [start, end) of each stretch of `mask` that was not typed. */
-export function given(mask) {
-  return [...mask.matchAll(/\.+/g)].map(m => [m.index, m.index + m[0].length])
+export function given(mask: string) {
+  return [...mask.matchAll(/\.+/g)].map((m): [number, number] => [m.index, m.index + m[0].length])
 }
 
 /** `d`'s mask for `text`, the prompt sent from it: its ends trimmed, its pastes written out. Null when `text` is not `d`'s. */
-function align(d, text) {
+function align(d: Draft, text: string) {
   if (!d.text.trim()) return null
   if (text === d.text) return d.mask
-  const parts = []
+  const parts: [number, number][] = []
   let from = 0
   for (const m of d.text.matchAll(PLACEHOLDER)) parts.push([from, m.index]), (from = m.index + m[0].length)
   parts.push([from, d.text.length])
@@ -49,16 +51,16 @@ function align(d, text) {
  * where it was typed. A text no record accounts for was not typed.
  */
 export function typedDraft() {
-  let draft = { text: '', mask: '' }
-  let past = []
+  let draft: Draft = { text: '', mask: '' }
+  let past: Draft[] = []
   // What the last deletion took out: put back (ctrl+y, undo), it is what it was.
-  let cut = null
+  let cut: Draft | null = null
 
-  const remember = d => {
+  const remember = (d: Draft) => {
     if (d.text.trim()) past = [d, ...past.filter(p => p.text !== d.text)].slice(0, PAST)
   }
   /** `d`'s mask carried to `text`: what both begin and end with keeps its own; what changed between was not typed. */
-  const carry = (d, text) => {
+  const carry = (d: Draft, text: string): Draft => {
     const most = Math.min(d.text.length, text.length)
     let head = 0
     while (head < most && d.text[head] === text[head]) head++
@@ -67,12 +69,12 @@ export function typedDraft() {
     const middle = text.slice(head, text.length - tail)
     return { text, mask: d.mask.slice(0, head) + (middle && middle === cut?.text ? cut.mask : GIVEN.repeat(middle.length)) + d.mask.slice(d.mask.length - tail) }
   }
-  const change = text => {
+  const change = (text: string) => {
     if (text === draft.text) return
     remember(draft)
     draft = past.find(p => p.text === text) ?? carry(draft, text)
   }
-  const edit = ({ text, start, end, inputText }, after) => {
+  const edit = ({ text, start, end, inputText }: { text: string; start: number; end: number; inputText: string }, after: string) => {
     change(text)
     const { mask } = draft
     const isTyped = inputText.length <= 1 || (inputText.length <= FOLDED && mask[start - 1] === TYPED)
@@ -82,7 +84,7 @@ export function typedDraft() {
     // Claude Code or another mod may have put something else in the box.
     if (after !== draft.text) draft = carry(draft, after)
   }
-  const maskOf = text => {
+  const maskOf = (text: string) => {
     for (const d of [draft, ...past]) {
       const mask = align(d, text)
       if (mask) return mask

@@ -1,14 +1,19 @@
 // Checks of the mod's own logic that no eval covers: where a fix lands in the
 // draft (only the appearance of its word it was found at), the cost ledger, the
-// marks and capitals code adds, and what a draft's later checks reuse.
+// marks and capitals code adds, what a draft's later checks reuse, and the
+// eval's grader. No model is called.
 //   node eval/check-mod.mjs
 import assert from 'node:assert/strict'
-import { locate, markOrCapitalOnly, place, withEdits } from '../mod/hooks/core.mjs'
-import { addTotals, byDay, checkTotals, dollars, summary } from '../mod/hooks/ledger.mjs'
-import { capitals, guessEnd } from '../mod/hooks/marks.mjs'
-import { draftChecks } from '../mod/hooks/draft.mjs'
-import { CONFIG, checkDraft, checkMessage } from '../mod/hooks/pipeline.mjs'
-import { typedDraft } from '../mod/hooks/typed.mjs'
+import fs from 'node:fs'
+
+import { grade, oracle } from './grade.mjs'
+import { core, draft, ledger, pipeline, typed } from './mod.mjs'
+
+const { locate, markOrCapitalOnly, place, withEdits } = core
+const { addTotals, byDay, checkTotals, dollars, summary } = ledger
+const { CONFIG, checkDraft, checkMessage, guessEnd } = pipeline
+const { draftChecks } = draft
+const { typedDraft } = typed
 
 // A real-word fix changes only the appearance it was found at, even as typing goes on.
 {
@@ -25,7 +30,7 @@ assert.deepEqual(place('I want to go', [{ wrong: 'to', right: 'too', nth: 3 }]),
 // Without `nth`, every appearance outside protected text; none on a word to leave alone.
 assert.equal(withEdits('`teh` and teh', place('`teh` and teh', [{ wrong: 'teh', right: 'the' }])), '`teh` and the')
 assert.deepEqual(place('teh end', [{ wrong: 'teh', right: 'the' }], ['teh']), [])
-// The first fix of a word wins (Enter's capital over the fix shown while typing).
+// The first fix of a word wins.
 assert.equal(withEdits('teh end', place('teh end', [{ wrong: 'teh', right: 'The', nth: 0 }, { wrong: 'teh', right: 'the', nth: 0 }])), 'The end')
 // A word inside a longer one is not its appearance.
 assert.deepEqual(locate('its itself', [{ start: 0, end: 3, right: "it's" }]), [{ wrong: 'its', right: "it's", nth: 0 }])
@@ -56,25 +61,30 @@ assert.equal(markOrCapitalOnly({ wrong: 'teh', right: 'the' }), false)
   assert.match(s, /2 pause checks, 1 on Enter/)
 }
 
-// A lone "i" is capitalised mid-typing, but never the word still being typed;
-// a sentence start only once the message is finished.
+// A lone "i" is capitalised by code, mid-typing too, but never the word still
+// being typed, nor one in code; a fix to another word ("i" meant "if") stands as
+// it is. Nothing else gets a capital from code.
 {
-  const io = { speller: () => ({ correct: () => true, suggest: () => [] }), complete: async () => ({ isAnswered: true, text: '{"fixes":null}', ms: 1 }), now: () => 0 }
-  assert.equal((await checkDraft('hello there, i think i', io, { typing: true })).fixed, 'hello there, I think i')
-  assert.equal((await checkDraft('hello there, i think so.', io, { typing: false })).fixed, 'Hello there, I think so.')
+  const quiet = { complete: async () => ({ isAnswered: true, text: '{"fixes":null}', ms: 1 }), now: () => 0 }
+  assert.equal((await checkDraft('hello there, i think i', quiet, { typing: true })).fixed, 'hello there, I think i')
+  assert.equal((await checkDraft('hello there, i think so.', quiet, { typing: false })).fixed, 'hello there, I think so.')
+  const caps = async text => (await checkDraft(text, quiet, { typing: true })).fixes.map(f => f.right)
+  assert.deepEqual(await caps('Read a[i].b, i++, (i + 1), x=i and i = 0 here'), [], 'an index in code')
+  assert.deepEqual(await caps('Well (i think), i, too, say "i" if i\'ve time. i do'), ['I', 'I', 'I', "I've", 'I'])
+  const toIf = { complete: async () => ({ isAnswered: true, text: '{"fixes":[{"n":3,"count":1,"right":"if"}]}', ms: 1 }), now: () => 0 }
+  assert.equal((await checkDraft("tell me i the build fails and i'm out", toIf, { typing: true })).fixed, "tell me if the build fails and I'm out")
 }
 
 // In a draft still being typed, an end mark on its last word is dropped (the
 // sentence may go on); on Enter it stands.
 {
   const io = {
-    speller: () => ({ correct: w => w !== 'qqzz', suggest: () => [] }),
     complete: async () => ({ isAnswered: true, text: JSON.stringify({ fixes: [{ n: 2, count: 1, right: 'quiz' }, { n: 6, count: 1, right: 'as.' }] }), ms: 1 }),
     now: () => 0,
   }
   const text = 'the qqzz build surprises me, as'
   assert.equal((await checkDraft(text, io, { typing: true })).fixed, 'the quiz build surprises me, as')
-  assert.equal((await checkDraft(text, io, { typing: false })).fixed, 'The quiz build surprises me, as.')
+  assert.equal((await checkDraft(text, io, { typing: false })).fixed, 'the quiz build surprises me, as.')
 }
 // Enter on a draft unchanged since a pause is answered by the pause check's
 // Haiku reply (the same request), even one still running: one call, not two,
@@ -108,30 +118,6 @@ for (const [text, mark] of [
   ["Don't touch the config file", '.'], ['Do NOT commit the env file', '.'], ["can't reproduce it locally", '.'], ['was working yesterday though', '.'],
   ['when I run the tests they hang', '.'], ['could be a race condition', '.'], ['do the migration first', null], ['have a look at the logs', null],
 ]) assert.equal(guessEnd(text), mark, text)
-// A lone "i" is capitalised by code, but a fix to another word ("i" meant "if") stands as it is.
-{
-  const sp = { correct: () => true, suggest: () => [] }
-  const text = "tell me i the build fails and i'm out"
-  const at = text.indexOf(' i ') + 1
-  const caps = capitals(text, sp, [{ start: at, end: at + 1, right: 'if' }])
-  assert.ok(!caps.some(c => c.start === at), 'a fix of "i" to "if" is not capitalised')
-  assert.ok(caps.some(c => c.right === "I'm"), 'a lone "i\'m" still is')
-}
-// Text wrapped at a fixed width keeps its line starts; a new paragraph is a new sentence.
-{
-  const sp = { correct: () => true, suggest: () => [] }
-  const text = 'Use the commands\nbelow: ask first.\nthen finish\n\nthanks'
-  assert.deepEqual(capitals(text, sp).map(x => x.right), ['Then', 'Thanks'])
-  const caps = t => capitals(t, sp).map(x => x.right)
-  assert.deepEqual(caps('Edit it. tools.json is next. see lib/x... in time'), ['See'], 'a file name, and "..."')
-  assert.deepEqual(caps('Read a[i].b, i++, (i + 1), x=i and i = 0 here'), [], 'an index in code')
-  assert.deepEqual(caps('Well (i think), i, too, say "i" if i\'ve time. i do'), ['I', 'I', 'I', 'I', "I've"], 'a sentence start first, then the lone ones')
-  assert.deepEqual(caps('Say what i think, so i\'m sure'), ['I', "I'm"])
-  const block = '\n\n```\nrun it\n```\n\n'
-  assert.deepEqual(caps('Reproduce it with' + block + 'and compare'), [], 'a sentence going on after a code block')
-  assert.deepEqual(caps('It fails:' + block + 'what is wrong'), ['What'])
-  assert.deepEqual(caps(block.trimStart() + 'what is wrong'), ['What'])
-}
 // Which characters were typed, from the edits Claude Code reports.
 {
   /** A box: `put` is one edit (over the last `cut` characters), `type` one per key. */
@@ -181,7 +167,6 @@ for (const [text, mark] of [
 {
   const prompts = []
   const io = {
-    speller: () => ({ correct: () => true, suggest: () => [] }),
     complete: async r => {
       prompts.push(r.prompt)
       return { isAnswered: true, text: JSON.stringify({ fixes: [...r.prompt.matchAll(/^(\d+) teh$/gm)].map(m => ({ n: +m[1], count: 1, right: 'the' })) }), ms: 1 }
@@ -190,7 +175,7 @@ for (const [text, mark] of [
   }
   const text = 'fix teh bug.\nteh log says no.\nsee teh end'
   const keep = [[text.indexOf('teh log'), text.indexOf('see')]]
-  assert.equal((await checkDraft(text, io, { keep })).fixed, 'Fix the bug.\nteh log says no.\nSee the end.')
+  assert.equal((await checkDraft(text, io, { keep })).fixed, 'fix the bug.\nteh log says no.\nsee the end.')
   assert.ok(prompts.every(p => !/<message>[^]*teh log[^]*<\/message>/.test(p)), 'the kept line is not asked about')
   prompts.length = 0
   assert.equal((await checkDraft(text, io, { keep: [[0, text.length]] })).fixed, text)
@@ -208,7 +193,7 @@ for (const [text, mark] of [
   // Fenced code and quoted lines are never changed, so not asked about.
   prompts.length = 0
   const quoted = 'see teh log\n> teh quoted line\n```\nteh code\n```\nthen teh end'
-  assert.equal((await checkDraft(quoted, io)).fixed, 'See the log\n> teh quoted line\n```\nteh code\n```\nthen the end.')
+  assert.equal((await checkDraft(quoted, io)).fixed, 'see the log\n> teh quoted line\n```\nteh code\n```\nthen the end.')
   assert.ok(prompts.every(p => !/^\d+ (quoted|code)$/m.test(p)), 'code and quoted lines are not asked about')
   assert.ok(prompts.length > 0)
 }
@@ -223,9 +208,9 @@ for (const [text, mark] of [
   for (const writer of ['{"writer":"software"}', 'no idea', null]) assert.equal((await chat(writer)).fixed, 'fix teh bug')
   assert.equal((await chat('{"writer":"software"}')).calls.length, 2, 'both calls are counted')
 }
-// What the row shows across a draft's checks, and what Enter sends (draft.mjs).
+// What the row shows across a draft's checks, and what Enter sends (draft.ts).
 {
-  const d = await import('../mod/hooks/draft.mjs')
+  const d = draft
   const early = [{ wrong: 'its', right: "it's" }, { wrong: 'teh', right: 'the' }]
   const text = 'its fine, teh build passed'
   // A fix on what was not typed is never shown, nor one turned down.
@@ -307,6 +292,18 @@ for (const [text, mark] of [
   // Enter asks about its own pieces, and finds the same.
   const sent = await checkDraft(second, io, { haikuReplies })
   assert.deepEqual(fixedIn(sent), fixedIn(r1))
+}
+
+// The grader: every case's own answer is exact, the prompt as typed makes none
+// of its required fixes, and a change to a clean case is a wrong edit.
+for (const f of ['cases2.jsonl', 'cases3.jsonl', 'cases4.jsonl']) {
+  const cases = fs.readFileSync(new URL(f, import.meta.url), 'utf8').trim().split('\n').map(l => JSON.parse(l))
+  for (const c of cases) {
+    assert.equal(grade(c, oracle(c)).exact, 1, `${f} ${c.id}: its own answer`)
+    if (c.fixes.length) assert.equal(grade(c, c.text).found, 0, `${f} ${c.id}: as typed`)
+  }
+  const clean = cases.find(c => !c.fixes.length && c.text.split(' ').length > 4)
+  assert.ok(grade(clean, oracle(clean).replace(/^\S+/, w => `${w}x`)).false_edits > 0, `${f}: a change to a clean case`)
 }
 
 console.log('mod checks pass')

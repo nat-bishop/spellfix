@@ -1,5 +1,5 @@
-node_modules/
 .claude/
 **/.claude-plugin/types/
+eval/results/
 *.log
 .DS_Store

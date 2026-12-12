@@ -1,812 +1,250 @@
-#!/usr/bin/env node
-// The eval runner: loadCases / runCase / gradeCase below hold spellfix's
-// cases and grading; the I/O shape, file naming, resume and CLI around them
-// make adding v2, v3, ... a matter of `--variant v3`, not a refactor.
+// Measures the check the mod runs on a set of labelled cases. Each case goes
+// through the mod's own checkDraft (mod.mjs loads the mod's modules), its calls
+// reach Haiku through one `claude -p` session that loads the transport mod
+// (transport/, model-server.mjs), and grade.mjs scores the text it would send.
 //
-//   node run-eval.mjs --flow .claude/hillclimb/<name> --variant baseline --reps 2
+//   node eval/run-eval.mjs --set 2 [--mode pause|enter] [--reps 1] [--concurrency 4]
+//                          [--config '{"pieceChars":null}'] [--only t01,t02] [--out DIR]
 //
-// Structural properties this encodes (so you don't have to remember them):
-//   - parameterized by --variant / --model / --reps (no hardcoded A/B pair)
-//   - rep-aware filenames + resume (traces/<id>_rep<k>.json)
-//   - reads _state.json, never writes it (loop state belongs to the orchestrator) - 
-//     the ONE exception is --approve-harness recording `harness_sha` (see below)
-//   - refuses to run when the harness (this file + _state.json.harness_paths) has
-//     changed since the sha a human last approved with --approve-harness, so a
-//     round that edits the runner cannot execute unreviewed under a standing
-//     session allowlist
-//   - the baseline's outputs are frozen once, to baseline/ref/<id> on disk
-//   - writes rows as cases complete (crash-safe)
-//   - jittered exponential backoff on transient 429/overloaded/5xx errors
-//   - hard per-case wall-clock ceiling (--timeout-s; stream keepalives don't reset it)
-//   - served-model assertion (response model must match --model; documented alias->snapshot
-//     shapes tolerated: 'foo-latest'/'foo-0'/'foo' -> 'foo-20250101' / 'foo@20250101' / 'foo-2025-01-01')
-//   - failed attempts land in errors.jsonl with a failure class and, when the call
-//     completed, the billed model/usage (never in results.jsonl)
-//   - row ids, trace filenames, and frozen refs share one path-safe id
-//     (original id kept in meta.original_id when sanitization changed it)
+// --set     2, 3, 4, 5 or typing (the files in SETS), or the path of a cases file.
+// --mode    pause (the default, as the mod checks): a draft is checked at its
+//           pauses as it is typed, then on Enter. enter: once, on Enter.
+// --config  settings of pipeline CONFIG to measure instead of the shipped ones.
+// --out     where results.jsonl, errors.jsonl and traces/ go (default
+//           eval/results/<set>-<mode>). A run goes on past the rows already
+//           there, so a case that failed runs again.
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { parseArgs } from 'node:util'
 
-import { createHash } from 'node:crypto';
-import { closeSync, constants as FS, existsSync, fstatSync, ftruncateSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, writeFileSync, writeSync } from 'node:fs';
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { grade, intact } from './grade.mjs'
+import { core, draft, ledger, pipeline, typed } from './mod.mjs'
+import { modelServer } from './model-server.mjs'
 
-// The app under test: the mod's shared core and its check pipeline (every
-// approach is a setting of pipeline.CONFIG, so a variant is a change there).
-import * as core from '../mod/hooks/core.mjs';
-import * as pipeline from '../mod/hooks/pipeline.mjs';
-import * as draft from '../mod/hooks/draft.mjs';
-import { given, typedDraft } from '../mod/hooks/typed.mjs';
-import { grade, intact } from './grade.mjs';
-import { modelServer } from './model-server.mjs';
-import { speller as modSpeller } from '../mod/hooks/speller.mjs';
+const EVAL_DIR = path.dirname(fileURLToPath(import.meta.url))
+const SETS = { 2: 'cases2.jsonl', 3: 'cases3.jsonl', 4: 'cases4.jsonl', 5: 'cases5.jsonl', typing: 'typing.json' }
 
-const EVAL_DIR = dirname(fileURLToPath(import.meta.url));
-const TRANSPORT = join(EVAL_DIR, 'transport');
+const fail = message => {
+  console.error(message)
+  process.exit(2)
+}
+const { values: args } = parseArgs({
+  options: {
+    set: { type: 'string', default: '2' },
+    mode: { type: 'string', default: 'pause' },
+    reps: { type: 'string', default: '1' },
+    concurrency: { type: 'string', default: '4' },
+    config: { type: 'string' },
+    only: { type: 'string' },
+    out: { type: 'string' },
+  },
+})
+const file = SETS[args.set] ? path.join(EVAL_DIR, SETS[args.set]) : fs.existsSync(args.set) ? path.resolve(args.set) : null
+if (!file) fail(`--set takes ${Object.keys(SETS).join(', ')} or a cases file, not "${args.set}"`)
+if (args.mode !== 'pause' && args.mode !== 'enter') fail(`--mode takes pause or enter, not "${args.mode}"`)
+const reps = Number(args.reps)
+const concurrency = Number(args.concurrency)
+if (!(Number.isInteger(reps) && reps > 0 && Number.isInteger(concurrency) && concurrency > 0)) fail('--reps and --concurrency take whole numbers above 0')
+if (args.config) Object.assign(pipeline.CONFIG, JSON.parse(args.config))
+const out = path.resolve(args.out ?? path.join(EVAL_DIR, 'results', `${path.basename(args.set, path.extname(args.set))}-${args.mode}`))
 
-// Every output write refuses symlinks: the flow dir is model-influenced, and a
-// prompt-injected round can plant `results.jsonl -> ~/.bashrc` where the next
-// unattended run would append. POSIX opens O_NOFOLLOW (a symlink fails with
-// ELOOP); Windows - where Node leaves O_NOFOLLOW undefined and Bun defines a
-// meaningless value - lstat-refuses first. Symlinked parent dirs are
-// refused the same way. Same discipline as the report builders' reads.
-const WIN = process.platform === 'win32';
-const NOFOLLOW = WIN ? 0 : FS.O_NOFOLLOW;
-// A guard that cannot tell must refuse: only "no such entry" reads as absent;
-// any other lstat failure (EACCES, ENAMETOOLONG, ...) is rethrown, never "no".
-const lstatOrNull = p => { try { return lstatSync(p); } catch (e) { if (e?.code === 'ENOENT') return null; throw e; } };
-const isSymlink = p => lstatOrNull(p)?.isSymbolicLink() === true;
-// Stderr lines interpolate model-influenced bytes (case ids, error text that
-// can echo model output, JSON.parse messages). Strip escape sequences and
-// control characters, as build-report-lite.mjs's eprint does, so a planted
-// OSC/CSI can't retitle the terminal or forge output lines.
-const ESC_SEQ = /\x1b\[[0-?]*[ -\/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b[@-_]/g;
-const CONTROL = /[\x00-\x1f\x7f-\x9f]/g;
-const termSafe = s => String(s).replace(ESC_SEQ, '').replace(CONTROL, '');
-const eprint = (...a) => console.error(...a.map(termSafe));
-// The leaf checks above can't see a symlink on an INTERMEDIATE component
-// (lstat and open both resolve those silently), so every open is also bound
-// to the flow root: main() captures realpathSync(flow) once, and any path
-// whose resolved parent leaves it - e.g. `vdir` or the flow dir itself
-// replaced by a directory symlink - is refused when the check sees it.
-// Residual, all platforms: the check and the open are separate path lookups
-// (Node's sync fs has no openat-style call), so a directory swapped for a
-// symlink in between is still followed. This stops a planted link, not a
-// writer racing the run.
-let flowRealRoot = null;
-function assertInFlow(dir, what) {
-  if (flowRealRoot == null) throw new Error(`refusing to ${what}: flow root not resolved yet`);
-  const dirReal = realpathSync(dir);
-  if (dirReal !== flowRealRoot && !dirReal.startsWith(flowRealRoot + (WIN ? '\\' : '/')))
-    throw new Error(`refusing to ${what}: ${dir} resolves outside the flow directory`);
-}
-function openNoFollow(p, flags) {
-  if (isSymlink(dirname(p))) throw new Error(`refusing to open through symlinked directory: ${dirname(p)}`);
-  assertInFlow(dirname(p), 'open');
-  if (WIN && isSymlink(p)) throw new Error(`refusing to open through symlink: ${p}`);
-  const fd = openSync(p, flags | NOFOLLOW, 0o644);
-  try {
-    const st = fstatSync(fd);
-    if (!st.isFile()) throw new Error(`refusing to use non-regular file: ${p}`);
-    // O_NOFOLLOW and lstat cannot see a hard link: a second name for a file
-    // outside the flow dir opens as an ordinary regular file. Nothing the
-    // runner creates has more than one link, so refuse any that does.
-    if (st.nlink > 1) throw new Error(`refusing to use ${p}: it has a second hard link (another name for the same file); replace it with a plain copy if it is yours`);
-  } catch (e) { closeSync(fd); throw e; }
-  return fd;
-}
-// writeFileSync on the fd loops until every byte lands (a bare writeSync is
-// one write(2) that may return short on ENOSPC and silently truncate a
-// results row or trace).
-// Opened without O_TRUNC and truncated only after openNoFollow's checks, so a
-// refused file keeps its bytes.
-function writeFileNoFollow(p, data) {
-  const fd = openNoFollow(p, FS.O_WRONLY | FS.O_CREAT);
-  try { ftruncateSync(fd, 0); writeFileSync(fd, data); } finally { closeSync(fd); }
-}
-// POSIX appends atomically under O_APPEND with no position. On Windows, Bun
-// writes an O_APPEND handle at offset 0 unless given a position, so there the
-// write starts at the current size and re-issues any short write.
-function appendFileNoFollow(p, data) {
-  const fd = openNoFollow(p, FS.O_WRONLY | FS.O_CREAT | FS.O_APPEND);
-  try {
-    if (!WIN) { writeFileSync(fd, data); return; }
-    const buf = Buffer.from(data);
-    const start = fstatSync(fd).size;
-    for (let off = 0; off < buf.length;) {
-      const n = writeSync(fd, buf, off, buf.length - off, start + off);
-      if (n <= 0) throw new Error(`append to ${p} made no progress`);
-      off += n;
-    }
-  } finally { closeSync(fd); }
-}
-// Reads get the same discipline as writes (same open guard): the flow dir is
-// model-influenced, so a planted `_state.json -> ~/.ssh/id_rsa` must not be
-// read. lexists probes with lstat so a planted symlink still counts as
-// "present" at the freeze guard (never overwritten - or followed).
-const lexists = p => lstatOrNull(p) != null;
-function readFileNoFollow(p) {
-  const fd = openNoFollow(p, FS.O_RDONLY);
-  try { return readFileSync(fd, 'utf8'); } finally { closeSync(fd); }
-}
-// null when the file is absent; any other failure (a planted link included) throws.
-function readIfPresent(p) {
-  try { return readFileNoFollow(p); } catch (e) { if (e?.code === 'ENOENT') return null; throw e; }
-}
-function mkdirNoFollow(dir) {
-  if (isSymlink(dir)) throw new Error(`refusing to use symlinked directory: ${dir}`);
-  mkdirSync(dir, { recursive: true });
-  // Check after creating: mkdirSync(recursive) follows symlinked ancestors,
-  // so a dir minted through one resolves outside the flow root and is refused
-  // here before any file lands in it.
-  assertInFlow(dir, 'create directory');
-}
-// A frozen ref may carry an extension; the freeze guard probes each, so a
-// suffixed ref never gets an extensionless shadow.
-const REF_EXTS = ['', '.html', '.txt', '.json'];
-
-// --- fill these in ----------------------------------------------------------
-
-/** Return the list of input cases. Each must have a stable `id`. */
-// A set whose cases say how each part of the message got there (cases5.jsonl,
-// and real5.jsonl, agents' own messages, which stay on this machine).
-const isArrivals = set => set === '5' || set === 'real5';
-const isTyping = set => set === 'typing' || set === 'typing-on';
-
-async function loadCases(set) {
-  // SPELLFIX_ONLY=id,id,... runs a subset (a pilot); a later full run resumes past it.
-  const only = process.env.SPELLFIX_ONLY ? new Set(process.env.SPELLFIX_ONLY.split(',')) : null;
-  const keep = c => !only || only.has(c.id);
-  if (isTyping(set)) {
-    // A case is a typing sequence: the draft at each pause, then Enter. Every
-    // sequence's last pause holds its final text; `typing-on` drops that pause,
-    // so Enter comes after more typing (the last sentence or two).
-    return JSON.parse(readFileSync(join(EVAL_DIR, 'typing.json'), 'utf8'))
-      .map(s => ({ ...s, snapshots: set === 'typing-on' ? s.snapshots.slice(0, -1) : s.snapshots }))
-      .map(s => ({ ...s, prompt: s.final.text, tags: [...(s.tags ?? ['typing'])] })).filter(keep);
-  }
-  const file = { 1: 'cases.jsonl', 3: 'cases3.jsonl', 4: 'cases4.jsonl', 5: 'cases5.jsonl', real5: 'real5.jsonl' }[set] ?? 'cases2.jsonl';
-  return readFileSync(join(EVAL_DIR, file), 'utf8').trim().split('\n').map(line => {
-    const c = JSON.parse(line);
-    if (isArrivals(set)) Object.assign(c, arrive(c));
-    return { ...c, prompt: c.text, tags: set === '1' ? [c.kind, c.source] : [c.category, c.kind] };
-  }).filter(keep);
+/** The set's cases. A typing sequence has `snapshots` (the draft at each pause) and `final`; a message built part by part has `parts`. */
+function loadCases() {
+  const text = fs.readFileSync(file, 'utf8')
+  const all = file.endsWith('.json') ? JSON.parse(text) : text.trim().split('\n').map(l => JSON.parse(l))
+  const only = args.only && new Set(args.only.split(','))
+  return all.filter(c => !only || only.has(c.id)).map(c => (c.parts ? { ...c, ...arrive(c) } : c))
 }
 
 /**
  * The message case `c` sends, put in the box part by part as Claude Code reports
- * it ("typed" a key at a time, "pasted" at once, "program" a few characters at
- * a time, "long paste" as its placeholder), and `keep`, what the mod's own
- * record says was not typed. A chat message (`route: 'chat'`) has no such record.
+ * it ("typed" a key at a time, "pasted" at once, "program" a few characters at a
+ * time, "long paste" as its placeholder), and `keep`, what the mod's own record
+ * says was not typed. A chat message (`route: 'chat'`) has no such record.
  */
 function arrive(c) {
-  const draft = typedDraft();
-  let box = '', text = '', n = 0;
-  const put = s => { draft.edit({ text: box, start: box.length, end: box.length, inputText: s }, (box += s)); };
+  const record = typed.typedDraft()
+  let box = ''
+  let text = ''
+  let n = 0
+  const put = s => record.edit({ text: box, start: box.length, end: box.length, inputText: s }, (box += s))
   const parts = c.parts.map(([how, s]) => {
-    if (how !== 'long paste') { text += s; (how === 'typed' ? [...s] : how === 'program' ? s.match(/[^]{1,7}/g) : [s]).forEach(put); return [how, s]; }
-    put(`[Pasted text #${++n} +${s.split('\n').length - 1} lines]`);
-    const wrapped = `<pasted_content id="${n}">\n${s}\n</pasted_content id="${n}">`;
-    text += wrapped;
-    return [how, wrapped];
-  });
-  draft.change('');
-  return { text, given: parts.filter(([how]) => how !== 'typed').map(([, s]) => s), keep: c.route === 'chat' ? [] : given(draft.maskOf(text)) };
+    if (how !== 'long paste') {
+      text += s
+      ;(how === 'typed' ? [...s] : how === 'program' ? s.match(/[^]{1,7}/g) : [s]).forEach(put)
+      return [how, s]
+    }
+    put(`[Pasted text #${++n} +${s.split('\n').length - 1} lines]`)
+    const wrapped = `<pasted_content id="${n}">\n${s}\n</pasted_content id="${n}">`
+    text += wrapped
+    return [how, wrapped]
+  })
+  record.change('')
+  return { text, given: parts.filter(([how]) => how !== 'typed').map(([, s]) => s), keep: c.route === 'chat' ? [] : typed.given(record.maskOf(text)) }
 }
 
-// --- the way out to the model, as the mod has it ------------------------------
-
-// Model calls go through Claude Code's own client ($.model.complete), as the
-// mod makes them: one `claude -p` loads the transport mod for the whole run and
-// sends each call the moment the runner makes it (model-server.mjs).
-// A stalled transport session is replaced and its calls resent; each replacement is printed.
-const models = modelServer(TRANSPORT, { log: m => eprint(`  [transport] ${m}`) });
-function callModel(request) { return models.complete(request); }
-const io = { complete: callModel, speller: modSpeller };
+// A stalled transport session is replaced and its calls sent again; each replacement is printed.
+const models = modelServer(path.join(EVAL_DIR, 'transport'), { log: m => console.error(`  [transport] ${m}`) })
+const io = { complete: request => models.complete(request) }
 
 /**
- * One check through the pipeline, as the mod makes it. A Haiku call that timed
- * out sends the prompt as typed and is scored; any other unanswered call is a
- * serving error, never a score.
+ * One check, as the mod makes it. A Haiku call that timed out sends the prompt
+ * as typed and is scored; any other unanswered call fails the case.
  */
 async function checkOnce(text, opts) {
-  const transcript = [];
-  // The same two reasons the mod does not check a message at all.
-  const skipped = !core.isCheckable(text) ? 'isCheckable is false' : opts.keep?.length === 1 && opts.keep[0][0] === 0 && opts.keep[0][1] === text.length ? 'nothing in it was typed' : null;
+  const transcript = []
+  // The two reasons the mod does not check a message at all.
+  const skipped = !core.isCheckable(text) ? 'isCheckable is false' : opts.keep?.length === 1 && opts.keep[0][0] === 0 && opts.keep[0][1] === text.length ? 'nothing in it was typed' : null
   if (skipped) {
-    transcript.push({ role: 'user', content: text }, { role: 'assistant', content: `(not checked: ${skipped})` });
-    return { output: text, answered: true, edits: [], transcript, haiku: [], ms: 0, timedOut: 0 };
+    transcript.push({ role: 'user', content: text }, { role: 'assistant', content: `(not checked: ${skipped})` })
+    return { output: text, answered: true, edits: [], transcript, calls: [], ms: 0, timedOut: 0 }
   }
-  const r = await (opts.chat ? pipeline.checkMessage : pipeline.checkDraft)(text, io, opts);
+  const r = await (opts.chat ? pipeline.checkMessage : pipeline.checkDraft)(text, io, opts)
   for (const { request, reply } of r.calls) {
-    if (!transcript.some(t => t.role === 'system')) transcript.push({ role: 'system', content: request.system });
-    transcript.push({ role: 'user', content: request.prompt });
-    if (!reply.isAnswered && reply.reason !== 'aborted') {
-      const e = new Error(`no answer: ${reply.reason} ${reply.status ?? ''} ${JSON.stringify(reply.error ?? '')}`.slice(0, 300));
-      e.status = reply.status ?? undefined;
-      e.failure_class = reply.reason === 'api-error' ? 'serving_error' : 'harness_error';
-      throw e;
-    }
-    transcript.push({ role: 'assistant', content: reply.isAnswered ? reply.text : `(timed out after ${reply.ms}ms: sent as typed)` });
+    if (!transcript.some(t => t.role === 'system')) transcript.push({ role: 'system', content: request.system })
+    transcript.push({ role: 'user', content: request.prompt })
+    if (!reply.isAnswered && reply.reason !== 'aborted') throw new Error(`no answer: ${reply.reason} ${reply.status ?? ''} ${JSON.stringify(reply.error ?? '')}`.slice(0, 300))
+    transcript.push({ role: 'assistant', content: reply.isAnswered ? reply.text : `(timed out after ${reply.ms}ms: sent as typed)` })
   }
-  transcript.push({ role: 'tool_result', content: `Fixes: ${core.describe(r.fixes) || 'none'}\n\nSent:\n${r.fixed}` });
-  return {
-    output: r.fixed, answered: r.answered, edits: r.answered ? r.edits : [], transcript, haiku: r.calls, ms: r.ms,
-    timedOut: r.calls.some(c => !c.reply.isAnswered) ? 1 : 0,
-  };
+  transcript.push({ role: 'tool_result', content: `Fixes: ${core.describe(r.fixes) || 'none'}\n\nSent:\n${r.fixed}` })
+  return { output: r.fixed, answered: r.answered, edits: r.answered ? r.edits : [], transcript, calls: r.calls, ms: r.ms, timedOut: r.calls.some(c => !c.reply.isAnswered) ? 1 : 0 }
 }
 
-const sumUsage = calls => calls.length
-  ? calls.reduce((u, c) => ({ input_tokens: u.input_tokens + (c.usage?.input_tokens ?? 0), output_tokens: u.output_tokens + (c.usage?.output_tokens ?? 0),
-    cache_read_input_tokens: u.cache_read_input_tokens + (c.usage?.cache_read_input_tokens ?? 0), cache_creation_input_tokens: u.cache_creation_input_tokens + (c.usage?.cache_creation_input_tokens ?? 0) }),
-    { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 })
-  : undefined;
-
-/**
- * Where a person typing `text` would stop for a moment, as the typing set's
- * sequences do: after most sentences, and partway through some. Deterministic.
- */
+/** Where a person typing `text` would stop for a moment, as the typing set's sequences do: after most sentences, and partway through some. */
 function pausesOf(text) {
-  const at = [];
-  let n = 0;
+  const at = []
+  let n = 0
   for (const m of text.matchAll(/[^.?!\n]+(?:[.?!]+|\n+|$)\s*/g)) {
-    const end = m.index + m[0].length;
-    const words = [...m[0].matchAll(/\S+\s+/g)];
+    const end = m.index + m[0].length
+    const words = [...m[0].matchAll(/\S+\s+/g)]
     // Partway through every third sentence of eight words or more.
-    if (words.length >= 8 && n % 3 === 1) { const w = words[Math.floor(words.length * 0.6)]; at.push(m.index + w.index + w[0].length); }
+    if (words.length >= 8 && n % 3 === 1) {
+      const w = words[Math.floor(words.length * 0.6)]
+      at.push(m.index + w.index + w[0].length)
+    }
     // After three sentences in five.
-    if (end < text.trimEnd().length && n % 5 < 3) at.push(end);
-    n++;
+    if (end < text.trimEnd().length && n % 5 < 3) at.push(end)
+    n++
   }
-  return at;
+  return at
 }
 
-/** The draft at a pause: `text` cut at `end`, with what was not typed in it. */
-const draftAt = (input, end) => ({ text: input.text.slice(0, end), keep: (input.keep ?? []).filter(([a]) => a < end).map(([a, b]) => [a, Math.min(b, end)]) });
+/** The draft at a pause: `c`'s text cut at `end`, with what was not typed in it. */
+const draftAt = (c, end) => ({ text: c.text.slice(0, end), keep: (c.keep ?? []).filter(([a]) => a < end).map(([a, b]) => [a, Math.min(b, end)]) })
 
-/**
- * A draft typed with checks at its pauses, then Enter, as the mod runs them
- * (draft.mjs): what the row shows after each pause, and the text Enter sends.
- */
+/** A draft typed with checks at its pauses, then Enter, as the mod runs them (draft.ts): the text each pause's row would send, and the text Enter sends. */
 async function typedWithPauses(pauses, final) {
-  const checks = draft.draftChecks();
-  // A check as the mod makes it, kept with its calls and transcript; a pause that asks nothing has none.
-  const NONE = { transcript: [], haiku: [], ms: 0, timedOut: 0 };
-  const recorded = got => async (text, o) => { const s = await checkOnce(text, o); got.push(s); return s.answered ? s : undefined; };
-  const steps = [];
-  let shown = [];
+  const checks = draft.draftChecks()
+  // A pause that asks nothing has no check.
+  const NONE = { transcript: [], calls: [], ms: 0, timedOut: 0 }
+  const recorded = got => async (text, o) => {
+    const s = await checkOnce(text, o)
+    got.push(s)
+    return s.answered ? s : undefined
+  }
+  const steps = []
+  let shown = []
   for (const d of pauses) {
-    const got = [];
+    const got = []
     // The row: the latest answer; with none, what it showed still stands.
-    ({ fixes: shown } = await checks.pause(recorded(got), d.text, shown, { keep: d.keep }));
-    steps.push({ ...(got[0] ?? NONE), text: d.text, shown, output: draft.fixedWith(d.text, shown, { keep: d.keep }) });
+    ;({ fixes: shown } = await checks.pause(recorded(got), d.text, shown, { keep: d.keep }))
+    steps.push({ ...(got[0] ?? NONE), output: draft.fixedWith(d.text, shown, { keep: d.keep }) })
   }
-  const got = [];
-  const opts = { keep: final.keep };
-  // Enter sends its own check's fixes; with no answer, the row's still standing.
-  const { fixes: sentFixes } = await checks.enter(recorded(got), final.text, shown, opts);
-  const enter = { ...(got[0] ?? NONE), output: draft.fixedWith(final.text, sentFixes, opts) };
-  const all = [...steps, enter];
-  const haiku = all.flatMap(x => x.haiku);
+  const got = []
+  const opts = { keep: final.keep }
+  // Enter sends its own check's fixes; with no answer, the row's that still stand.
+  const { fixes } = await checks.enter(recorded(got), final.text, shown, opts)
+  const enter = { ...(got[0] ?? NONE), output: draft.fixedWith(final.text, fixes, opts) }
+  const all = [...steps, enter]
   return {
-    pauses: steps.length, outputs: steps.map(x => x.output), output: enter.output,
-    // What the row showed at each pause, for rowCoverage; Enter's own calls.
-    rows: steps.map(x => ({ text: x.text, shown: x.shown })), enterCalls: enter.haiku.length,
+    outputs: steps.map(x => x.output),
+    output: enter.output,
     transcript: [...steps.flatMap((x, i) => [{ role: 'user', content: `--- pause ${i + 1} ---` }, ...x.transcript]), { role: 'user', content: '--- Enter ---' }, ...enter.transcript],
-    model: haiku[0]?.model, usage: sumUsage(haiku), stop_reason: enter.timedOut ? 'timeout' : 'end_turn',
-    // `modelMs`: a pause check's mean time; `enterMs`: the wait on Enter.
-    modelMs: steps.length ? steps.reduce((n, x) => n + x.ms, 0) / steps.length : enter.ms, enterMs: enter.ms, calls: haiku.length,
+    calls: all.flatMap(x => x.calls),
+    pauseMs: steps.length ? steps.reduce((n, x) => n + x.ms, 0) / steps.length : undefined,
+    enterMs: enter.ms,
     timedOut: all.reduce((n, x) => n + x.timedOut, 0),
-    flagged: enter.output !== final.text ? 1 : 0,
-  };
-}
-
-async function runCase(input, ctx) {
-  // --mode enter: Haiku only on Enter, no check while typing.
-  if (isTyping(ctx.set) && ctx.mode === 'enter') {
-    const enter = await checkOnce(input.final.text, { typing: false });
-    return { outputs: [], output: enter.output, transcript: enter.transcript, model: enter.haiku[0]?.model, usage: sumUsage(enter.haiku), stop_reason: 'end_turn',
-      modelMs: enter.ms, enterMs: enter.ms, calls: enter.haiku.length, timedOut: enter.timedOut, reused: 0, pauses: 0 };
-  }
-  // --mode pause on a set of finished messages: checks at pauses while it is typed, then Enter, as the mod does.
-  if (!isTyping(ctx.set) && ctx.mode === 'pause' && input.route !== 'chat' && !input.partial)
-    return typedWithPauses(pausesOf(input.text).map(end => draftAt(input, end)), { text: input.text, keep: input.keep ?? [] });
-  // The typing set: each pause its draft as typed, checked mid-typing; then Enter.
-  if (isTyping(ctx.set)) return typedWithPauses(input.snapshots.map(s => ({ text: s.text, keep: [] })), { text: input.final.text, keep: [] });
-  // A finished draft is checked as on Enter with nothing checked before.
-  const s = await checkOnce(input.text, { typing: Boolean(input.partial), keep: input.keep, chat: input.route === 'chat' });
-  return {
-    output: s.output, transcript: s.transcript, model: s.haiku[0]?.model, usage: sumUsage(s.haiku),
-    stop_reason: s.timedOut ? 'timeout' : 'end_turn', modelMs: s.ms, enterMs: input.partial ? undefined : s.ms, calls: s.haiku.length,
-    timedOut: s.timedOut,
-    flagged: s.output !== input.text ? 1 : 0,
-  };
-}
-
-/**
- * How much of what was due the row showed, over a draft's pauses: at each, the
- * labelled typos already typed (`due`), and those of them the row showed
- * (`shown`, by their misspelt word). Pauses fall after a word, never inside one.
- */
-function rowCoverage(input, rows) {
-  const wordIn = (text, w) => new RegExp(`(?<![\\p{L}\\p{N}_'’])${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}_])`, 'u').test(text);
-  let due = 0, shown = 0;
-  for (const r of rows ?? []) {
-    for (const [wrong] of input.fixes ?? []) {
-      if (!wordIn(r.text, wrong)) continue;
-      due++;
-      if (r.shown.some(f => f.wrong.toLowerCase() === wrong.toLowerCase() || wrong.toLowerCase().includes(f.wrong.toLowerCase()))) shown++;
-    }
-  }
-  return { row_due: due, row_shown: shown };
-}
-
-/** Whether `out` still ends with the case's unfinished word, untouched. */
-const partialTouched = (c, out) => (c.partial && !out.trimEnd().endsWith(c.partial) ? 1 : 0);
-
-/** Grade one output against the case's labels: { grade: {metric_id: number, ...} }. */
-async function gradeCase(input, run, ctx) {
-  if (isTyping(ctx.set)) {
-    // Every pause is graded against its own labels; the headline is the share
-    // of pauses shown exactly right, then the text sent on Enter.
-    const per = (ctx.mode === 'enter' ? [] : input.snapshots).map((snap, i) => ({ g: grade(snap, run.outputs[i]), touched: partialTouched(snap, run.outputs[i]) }));
-    const sent = grade(input.final, run.output);
-    if (!per.length) return { grade: { pause_exact: 0, sent_exact: sent.exact, found: sent.found, missed: sent.missed, false_edits: sent.false_edits, partial_touched: 0 } };
-    const total = k => per.reduce((n, p) => n + p.g[k], 0);
-    return { grade: {
-      pause_exact: total('exact') / per.length, sent_exact: sent.exact,
-      found: total('found'), missed: total('missed'), false_edits: total('false_edits'),
-      sent_found: sent.found, sent_missed: sent.missed, sent_false_edits: sent.false_edits,
-      partial_touched: per.reduce((n, p) => n + p.touched, 0),
-    } };
-  }
-  if (isArrivals(ctx.set)) {
-    // `as_sent`: for a message that needs nothing, not a letter changed.
-    const g = grade(input, run.output);
-    const kept = intact(input.given, run.output);
-    const asSent = run.output === input.text ? 1 : 0;
-    return { grade: { ...g, exact: input.kind === 'same' ? asSent : g.exact && kept, given_intact: kept, as_sent: asSent } };
-  }
-  return { grade: { ...grade(input, run.output), partial_touched: partialTouched(input, run.output), ...(run.rows ? rowCoverage(input, run.rows) : {}) } };
-}
-
-// $ per token of the checking models (input, output).
-const PRICES = { 'claude-haiku-5-5': [0.1e-6, 0.5e-6], 'claude-sonnet-5-5': [2e-6, 10e-6], 'claude-opus-5-5': [4e-6, 20e-6] };
-function costOf(run) {
-  const [pin, pout] = PRICES[run.model] ?? PRICES['claude-haiku-5-5'];
-  const u = run.usage ?? {};
-  return (u.input_tokens ?? 0) * pin + (u.cache_read_input_tokens ?? 0) * pin * 0.1 + (u.cache_creation_input_tokens ?? 0) * pin * 1.25
-    + (u.output_tokens ?? 0) * pout;
-}
-
-/** Side-channel perf fields: the check's own time (its stages in order), not claude -p's startup. */
-function perfFrom(run) {
-  return {
-    latency_s: run.modelMs / 1000,
-    ...(run.enterMs != null ? { enter_s: run.enterMs / 1000 } : {}),
-    haiku_calls: run.calls ?? 0,
-    ...(run.enterCalls != null ? { enter_calls: run.enterCalls } : {}),
-    cost_usd: costOf(run),
-    reused: run.reused ?? 0,
-    pauses: run.pauses ?? 0,
-    flagged: run.flagged ?? 0,
-    timed_out: run.timedOut ?? 0,
-    output: run.output,
-  };
-}
-
-// --- harness (you usually won't need to touch below this line) --------------
-
-function parseArgs(argv) {
-  const a = { flow: '.claude/hillclimb/spellfix', variant: 'baseline',
-              model: undefined, reps: 1, concurrency: 30, timeoutS: 180, set: '2',
-              approveHarness: false, mode: null };
-  // A flag at the end of argv would otherwise consume undefined - which for
-  // --model equals the default and silently disables the served-model check.
-  const val = (i) => { if (argv[i] === undefined) { eprint(`missing value for ${argv[i - 1]}`); usage(); process.exit(2); } return argv[i]; };
-  for (let i = 0; i < argv.length; i++) {
-    const k = argv[i];
-    if (k === '--flow') a.flow = val(++i);
-    else if (k === '--variant') a.variant = val(++i);
-    else if (k === '--model') a.model = val(++i);
-    else if (k === '--reps') a.reps = +val(++i);
-    else if (k === '--concurrency') a.concurrency = +val(++i);
-    else if (k === '--timeout-s') a.timeoutS = +val(++i);
-    else if (k === '--set') a.set = val(++i);
-    else if (k === '--approve-harness') a.approveHarness = true;
-    else if (k === '--mode') a.mode = val(++i);
-    else if (k === '-h' || k === '--help') { usage(); process.exit(0); }
-    else { eprint(`unknown argument: ${k}`); usage(); process.exit(2); }
-  }
-  if (a.mode !== null && a.mode !== 'pause' && a.mode !== 'enter') { eprint(`--mode must be pause or enter, got '${a.mode}'`); usage(); process.exit(2); }
-  if (!/^(baseline|v[1-9]\d*)$/.test(a.variant)) {
-    // The report only reads directories named 'baseline' or 'v<N>' - any other
-    // name runs to completion but spends the pass into a directory the Summary,
-    // trajectory, and budget arithmetic never see.
-    eprint(`--variant must be 'baseline' or 'v<N>', got '${a.variant}'`);
-    usage(); process.exit(2);
-  }
-  if (!Number.isFinite(a.timeoutS) || a.timeoutS < 0
-      || a.timeoutS * 1000 > 2147483647 // setTimeout clamps >2^31-1 ms to 1 ms - the ceiling would fire instantly
-      || !Number.isInteger(a.reps) || a.reps < 1
-      || !Number.isInteger(a.concurrency) || a.concurrency < 1) { usage(); process.exit(2); }
-  return a;
-}
-function usage() {
-  eprint('usage: node run-eval.mjs --flow DIR --variant ID [--model ID] [--reps N] [--concurrency N] [--timeout-s N (0 = no ceiling)] [--set 1|2|3|4|5|real5|typing|typing-on] [--mode pause|enter] [--approve-harness]');
-}
-
-// Harness integrity gate. The hillclimb loop gets this runner command
-// allowlisted for the session and then runs rounds unattended, while the
-// per-round change (proposed by an analyzer fed untrusted transcripts) may
-// legitimately edit harness code. Without this gate a round that rewrites the
-// runner would execute attacker-chosen code on the next unattended run under
-// the user's one-time approval. So: sha256 over this file, any lockfile
-// beside it or in the directory the runner is invoked from (dependency drift
-// is harness drift too; with neither, a note says so), plus
-// every path in `_state.json.harness_paths` (relative to the directory the
-// runner is invoked from, i.e. the repo root); compare to
-// `_state.json.harness_sha`; refuse on absent/mismatch unless a human passes
-// --approve-harness, which records the new sha. That write is the one
-// sanctioned exception to "never write _state.json".
-//
-// Scope, stated plainly: this is a change detector, not a security boundary.
-// The sha, the path list and this file all live where the loop agent can
-// write, so an agent that is already prompt-injected can forge the record or
-// pass --approve-harness itself. What it catches is the common case - a
-// round's harness edit reaching an unattended run unreviewed - and what
-// actually bounds an unattended run is the permission allowlist the user
-// grants the runner command (scope it to this exact command line, not a
-// prefix). Installed dependencies beyond the lockfile are outside the digest.
-function checkHarness(statePath, st, approve) {
-  const self = fileURLToPath(import.meta.url);
-  const listed = Array.isArray(st.harness_paths) ? st.harness_paths.map(String) : [];
-  const lockfiles = [...new Set([dirname(self), process.cwd()].flatMap(d =>
-    ['package-lock.json', 'bun.lock', 'bun.lockb', 'yarn.lock', 'pnpm-lock.yaml'].map(f => join(d, f))))]
-    .filter(f => existsSync(f));
-  const paths = [...new Set([self, ...lockfiles, ...listed.map(p => resolve(p))])].sort();
-  const h = createHash('sha256');
-  const hashed = [];
-  for (const p of paths) {
-    let buf;
-    try { buf = readFileSync(p); }
-    catch (e) {
-      if (p === self) throw e;
-      eprint(`warning: harness path '${relative(process.cwd(), p)}' not readable (${e?.code || 'error'}) - skipped`);
-      continue;
-    }
-    h.update(relative(process.cwd(), p)).update('\0').update(buf).update('\0');
-    hashed.push(relative(process.cwd(), p));
-  }
-  const sha = h.digest('hex');
-  if (st.harness_sha === sha) return;
-  // Said only here, where a person is about to approve or is being refused.
-  if (!lockfiles.length) eprint('note: no lockfile beside the runner or in the current directory - dependency changes are outside the harness sha');
-  if (approve) {
-    st.harness_sha = sha;
-    writeFileNoFollow(statePath, JSON.stringify(st, null, 2) + '\n');
-    eprint(`harness approved: sha256 ${sha.slice(0, 12)} over ${hashed.length} file(s) recorded in ${statePath}`);
-    return;
-  }
-  if (st.harness_sha == null) {
-    eprint(`no approved harness sha in ${statePath} (computed ${sha.slice(0, 12)} over: ${hashed.join(', ')}).`);
-    eprint('Review the harness, then run once with --approve-harness to record it.');
-  } else {
-    eprint(`harness changed since last approved run (files: ${hashed.join(', ')}); `
-      + `approved ${String(st.harness_sha).slice(0, 12)}, now ${sha.slice(0, 12)}.`);
-    eprint('Re-run with --approve-harness after reviewing the diff.');
-  }
-  process.exit(2);
-}
-
-// Transient provider errors (429 / overloaded / 5xx) retry with jittered
-// exponential backoff - a zero-delay retry loop multiplies cost invisibly
-// under rate limits and can turn one transient 429 into a torn-down batch.
-// The attempt count lands in the row's meta (or the errors sidecar) so retry
-// churn is visible in the data, not just the bill.
-async function withBackoff(fn, retry, deadline = Infinity, tries = 5) {
-  for (let attempt = 0; ; attempt++) {
-    // Checked before every attempt, not just before sleeps: once the case's
-    // ceiling has passed, an abandoned chain must not issue another call
-    // (e.g. a judge call after the app call consumed the whole ceiling).
-    if (Date.now() >= deadline) {
-      const e = new Error('wall-clock ceiling exceeded before attempt');
-      e.failure_class = 'timeout';
-      throw e;
-    }
-    try { return await fn(); } catch (e) {
-      const status = e?.status ?? e?.response?.status;
-      // An error event in a stream has no useful status, so read its type. Never match the message.
-      const type = e?.type ?? e?.error?.error?.type ?? e?.error?.type;
-      const transient = status === 429 || status === 529 || (status >= 500 && status < 600)
-        || ['rate_limit_error', 'overloaded_error', 'api_error', 'timeout_error'].includes(type);
-      if (!transient || attempt >= tries - 1) throw e;
-      const delay = Math.min(60_000, 1000 * 2 ** attempt) * (0.5 + Math.random());
-      // Never start a retry that would outlive the case's wall-clock ceiling - 
-      // otherwise an abandoned chain keeps issuing API calls after the case failed.
-      if (Date.now() + delay >= deadline) throw e;
-      retry.count++;
-      await new Promise(r => setTimeout(r, delay));
-    }
   }
 }
 
-// Hard per-case wall-clock ceiling, independent of stream liveness - a hung
-// SSE stream can emit keepalives forever, defeating inactivity-based timers.
-// The underlying call may keep running; the case fails and the slot is freed.
-function withTimeout(promise, seconds, label) {
-  if (!(seconds > 0)) return promise;
-  let timer;
-  const ceiling = new Promise((_, reject) => {
-    timer = setTimeout(() => {
-      const e = new Error(`${label}: exceeded ${seconds}s wall-clock ceiling`);
-      e.failure_class = 'timeout';
-      reject(e);
-    }, seconds * 1000);
-  });
-  return Promise.race([promise, ceiling]).finally(() => clearTimeout(timer));
+/** One check of `text`, as on Enter with nothing checked before, or (`typing`) mid-typing. */
+async function once(text, opts) {
+  const s = await checkOnce(text, opts)
+  return { outputs: [], output: s.output, transcript: s.transcript, calls: s.calls, enterMs: opts.typing ? undefined : s.ms, timedOut: s.timedOut }
 }
 
-// Case ids appear in file paths AND as the row/file join key the report uses,
-// so rows, trace filenames, and frozen refs all carry the same path-safe id.
-// When sanitization changes the id, a short content hash keeps distinct ids
-// distinct ('case/1' vs 'case_1'); the original rides in meta.original_id.
-function pathSafeId(id) {
-  const raw = String(id);
-  const cleaned = raw.replace(/[^\w.-]/g, '_');
-  // Idempotent by construction: anything already path-safe and within the
-  // length bound - including this function's own truncated+suffixed output - 
-  // passes through unchanged. Long ids (URLs, prompt text as id) truncate to
-  // 120 chars plus an 8-hex hash of the full original, so they fail here, not
-  // at the trace write after the spend, and distinct ids stay distinct.
-  if (cleaned === raw && raw.length <= 129) return raw;
-  return `${cleaned.slice(0, 120)}-${createHash('sha256').update(raw).digest('hex').slice(0, 8)}`;
+function runCase(c) {
+  if (c.snapshots) {
+    if (args.mode === 'enter') return once(c.final.text, { typing: false })
+    return typedWithPauses(c.snapshots.map(s => ({ text: s.text, keep: [] })), { text: c.final.text, keep: [] })
+  }
+  // A chat's message has no pauses, and an unfinished draft is a pause itself.
+  if (args.mode === 'pause' && c.route !== 'chat' && !c.partial) return typedWithPauses(pausesOf(c.text).map(end => draftAt(c, end)), { text: c.text, keep: c.keep ?? [] })
+  return once(c.text, { typing: Boolean(c.partial), keep: c.keep, chat: c.route === 'chat' })
 }
 
-async function main() {
-  const args = parseArgs(process.argv.slice(2));
-  // lstat("link/") follows the final symlink, so a trailing separator on
-  // --flow would blind every leaf isSymlink check below - strip it first.
-  // Only Windows treats `\` as a separator; on POSIX it is a filename byte, so
-  // splitting on it would walk prefixes that are not real path components.
-  args.flow = args.flow.replace(WIN ? /(.)[\\/]+$/ : /(.)\/+$/, '$1');
-  const flowSegments = args.flow.split(WIN ? /[\\/]/ : '/');
-  // A `.`/`..` segment (e.g. a trailing `/.`) makes isSymlink(args.flow) below
-  // resolve a different final component than the named dir - following a
-  // planted link at the flow root - while join() collapses it and the absolute
-  // branch skips the ancestor walk. Refuse dot segments outright
-  // (absolute --flow stays supported).
-  if (flowSegments.some(seg => seg === '.' || seg === '..')) {
-    eprint(`refusing to run: --flow must not contain '.' or '..' segments, got '${args.flow}'`);
-    process.exit(2);
+/** The case's grade: of the text sent, and for a typing sequence of what its row showed at each pause (`pause_*`). */
+function gradeCase(c, run) {
+  if (c.snapshots) {
+    const per = run.outputs.map((o, i) => grade(c.snapshots[i], o))
+    const total = k => per.reduce((n, g) => n + g[k], 0)
+    const pauses = per.length ? { pause_exact: total('exact') / per.length, pause_found: total('found'), pause_missed: total('missed'), pause_false_edits: total('false_edits') } : {}
+    return { ...grade(c.final, run.output), ...pauses }
   }
-  const vdir = join(args.flow, args.variant);
-  // Preflight every output path before the first model call: a planted
-  // symlink would otherwise fail each case after its (billed) run.
-  for (const p of [args.flow, join(args.flow, 'baseline'), vdir, join(vdir, 'traces'),
-                   join(vdir, 'results.jsonl'), join(vdir, 'errors.jsonl'),
-                   join(vdir, 'progress.txt'), join(args.flow, 'baseline', 'ref'), join(args.flow, '_state.json')])
-    if (isSymlink(p)) { eprint(`refusing to run: ${p} is a symlink (the flow dir must hold regular files)`); process.exit(2); }
-  // A relative --flow (the documented `.claude/hillclimb/<name>` layout) is
-  // also lstat-walked component by component from the cwd: a pre-planted
-  // link at an ancestor (`.claude/hillclimb -> elsewhere`) would otherwise
-  // relocate the root capture below - the containment anchor itself - to the
-  // attacker's target. An absolute --flow is the caller's own trust decision
-  // and is not walked (an absolute ancestor link can be legitimate: /tmp on
-  // macOS).
-  if (!isAbsolute(args.flow)) {
-    let walk = '';
-    for (const part of flowSegments.filter(Boolean).slice(0, -1)) {
-      walk = walk ? join(walk, part) : part;
-      if (isSymlink(walk)) { eprint(`refusing to run: ${walk} is a symlink (ancestor of --flow)`); process.exit(2); }
-    }
+  if (c.parts) {
+    // What the person did not type arrives letter for letter; a message that needs nothing is sent as it came.
+    const g = grade(c, run.output)
+    const kept = intact(c.given, run.output)
+    const asSent = run.output === c.text ? 1 : 0
+    return { ...g, exact: c.kind === 'same' ? asSent : g.exact && kept, given_intact: kept, as_sent: asSent }
   }
-  // Every later open/mkdir is bound to this resolved root (see assertInFlow):
-  // create the flow dir when fresh (the preflight above refused a link at it
-  // and, for a relative path, at every ancestor), then capture where it
-  // really resolves.
-  mkdirSync(args.flow, { recursive: true });
-  flowRealRoot = realpathSync(args.flow);
-  mkdirNoFollow(join(vdir, 'traces'));
-  // _state.json is READ-ONLY here. The orchestrator owns it. Absent is fine
-  // (a baseline-only run has no loop state yet), but present-and-unparsable
-  // must not let the id-space gate below pass vacuously over a corrupt file.
-  const statePath = join(args.flow, '_state.json');
-  let st = {};
-  // Read through the no-follow opener like every other flow-dir file; the
-  // parse message is not echoed (it can quote the file's first bytes).
-  const stateText = readIfPresent(statePath);
-  if (stateText != null) {
-    try { st = JSON.parse(stateText) || {}; }
-    catch { eprint(`${statePath} exists but is not valid JSON - fix it before spending a pass`); process.exit(2); }
-  }
-  checkHarness(statePath, st, args.approveHarness);
-  const ctx = args;
+  return grade(c, run.output)
+}
 
-  // Resume: which (id, rep) pairs already have a row?
-  const resultsPath = join(vdir, 'results.jsonl');
-  const done = new Set();
-  for (const ln of (readIfPresent(resultsPath) ?? '').split('\n')) {
-    if (!ln.trim()) continue;
-    try { const r = JSON.parse(ln); done.add(`${r.prompt_id}\0${r.rep}`); } catch {}
-  }
-  // Rows key on the path-safe id (see pathSafeId), so resume must too.
+const readRows = f => (fs.existsSync(f) ? fs.readFileSync(f, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)) : [])
+const resultsPath = path.join(out, 'results.jsonl')
+const errorsPath = path.join(out, 'errors.jsonl')
+fs.mkdirSync(path.join(out, 'traces'), { recursive: true })
+fs.writeFileSync(errorsPath, '')
+const done = new Set(readRows(resultsPath).map(r => `${r.id}\0${r.rep}`))
+const cases = loadCases()
+const tasks = cases.flatMap(c => Array.from({ length: reps }, (_, rep) => ({ c, rep }))).filter(({ c, rep }) => !done.has(`${c.id}\0${rep}`))
+console.error(`${tasks.length} of ${cases.length * reps} to run -> ${out}`)
 
-  const cases = await loadCases(args.set);
-  // Validate the id space before spending anything: duplicate path-safe ids - 
-  // including case-insensitive twins, which macOS/Windows filesystems collapse - 
-  // would silently overwrite traces and frozen refs; and a _state.json split id
-  // that matches no case would silently shrink the scored denominator.
-  const seen = new Map();
-  for (const c of cases) {
-    const k = pathSafeId(c.id).toLowerCase();
-    if (seen.has(k)) {
-      eprint(`duplicate case id after sanitization: '${c.id}' collides with '${seen.get(k)}'`);
-      process.exit(2);
-    }
-    seen.set(k, c.id);
-  }
-  const safeIds = new Set(cases.map(c => pathSafeId(c.id)));
-  for (const k of ['train_ids', 'val_ids', 'test_ids'])
-    if (st[k] != null && !Array.isArray(st[k])) { eprint(`_state.json ${k} must be a list of ids`); process.exit(2); }
-  for (const sid of [...(st.train_ids ?? []), ...(st.val_ids ?? []), ...(st.test_ids ?? [])]) {
-    const s = String(sid); // the adapter joins with String() on both sides - numeric ids are fine
-    if (safeIds.has(s)) continue; // matches a loaded case - definitionally valid
-    if (s !== pathSafeId(s)) {
-      // Can never match a row: rows key on path-safe ids. This is the silent
-      // shrunken-denominator bug - fail before anything is spent.
-      eprint(`_state.json split id '${s}' is not a path-safe id - record split ids exactly as they appear in results.jsonl's prompt_id`);
-      process.exit(2);
-    }
-    // Well-formed but absent is legitimate (a trimmed top-K subset run) - note it, don't fail.
-    eprint(`note: split id '${s}' matches no loaded case (expected for a trimmed subset run)`);
-  }
-  const refDir = join(args.flow, 'baseline', 'ref');
-  const tasks = [];
-  for (const c of cases) for (let rep = 0; rep < args.reps; rep++) {
-    if (done.has(`${pathSafeId(c.id)}\0${rep}`)) continue;
-    tasks.push({ c, rep });
-  }
-  eprint(`[${args.variant}] ${tasks.length} of ${cases.length * args.reps} (id,rep) to run`);
-
-  let i = 0, ok = 0, fail = 0;
-  const errorsPath = join(vdir, 'errors.jsonl');
-  // A hard crash (power loss, ENOSPC) can leave a torn final line with no
-  // trailing newline; the next append would merge two rows into one permanently
-  // unparseable line. Isolate any fragment before appending anything.
-  for (const p of [resultsPath, errorsPath]) {
-    const tail = readIfPresent(p);
-    if (tail && !tail.endsWith('\n')) appendFileNoFollow(p, '\n');
-  }
-  async function worker() {
-    while (i < tasks.length) {
-      const { c, rep } = tasks[i++];
-      const safeId = pathSafeId(c.id);
-      const t0 = Date.now();
-      let lastRun = null;    // survives into the catch - billed spend on a failed attempt
-      let rowWritten = false; // set once the results row lands - the attempt is scored
-      const deadline = args.timeoutS > 0 ? t0 + args.timeoutS * 1000 : Infinity;
-      const appRetry = { count: 0 }, judgeRetry = { count: 0 };
-      try {
-        // One ceiling over the whole case - app call, identity check, and grading - 
-        // so a hung judge stream can't hold the slot either.
-        const { run, g, latency_s } = await withTimeout((async () => {
-          let tAttempt = t0;
-          const run = await withBackoff(() => { tAttempt = Date.now(); return runCase(c, ctx); },
-            appRetry, deadline);
-          lastRun = run;
-          // latency_s = the final app attempt only; backoff sleeps, failed
-          // attempts, and judge time are excluded (retry counts are in meta).
-          const latency_s = (Date.now() - tAttempt) / 1000;
-          // Serving identity: fail loudly when the response was served by a model
-          // other than the one requested. Accept exact match or a documented
-          // alias->snapshot resolution - 'foo-latest'/'foo-0'/'foo' served as
-          // 'foo-20250101', 'foo@20250101', or 'foo-2025-01-01'. Anything else - 
-          // another snapshot of the requested pin, a sibling model, or the bare
-          // base id ('foo-latest' served as 'foo', an unversioned echo that can
-          // hide snapshot drift across rounds) - fails the attempt. Non-Anthropic
-          // id schemes (e.g. Bedrock's 'anthropic.claude-...-v1:0') need their own
-          // rule here.
-          if (ctx.model && run.model && run.model !== ctx.model) {
-            const base = ctx.model.replace(/-latest$|-0$/, '');
-            const rest = String(run.model).startsWith(base)
-              ? String(run.model).slice(base.length) : null;
-            if (!(rest != null && /^[-@](\d{8}|\d{4}-\d{2}-\d{2})$/.test(rest))) {
-              const e = new Error(`served model ${run.model} != requested ${ctx.model}`);
-              e.failure_class = 'serving_substitution';
-              throw e;
-            }
-          }
-          const g = await withBackoff(() => gradeCase(c, run, ctx), judgeRetry, deadline);
-          return { run, g, latency_s };
-        })(), args.timeoutS, `${c.id} rep${rep}`);
-        const row = {
-          prompt_id: safeId, rep, prompt: c.prompt ?? c.input ?? c.id,
-          tags: c.tags,
-          meta: safeId !== String(c.id) || appRetry.count || judgeRetry.count
-            ? { ...(c.meta ?? {}),
-                ...(safeId !== String(c.id) ? { original_id: String(c.id) } : {}),
-                ...(appRetry.count ? { retries: appRetry.count } : {}),
-                ...(judgeRetry.count ? { judge_retries: judgeRetry.count } : {}) }
-            : c.meta,
-          model: run.model, usage: run.usage, stop_reason: run.stop_reason,
-          // The report keys on `status`, not stop_reason: a clipped answer is
-          // counted and shown but kept out of the means. runCase may set
-          // run.status to override the max_tokens rule.
-          status: run.status ?? (run.stop_reason === 'max_tokens' ? 'truncated' : 'ok'),
-          latency_s, ...perfFrom(run),
-          grade: g.grade,
-        };
-        appendFileNoFollow(resultsPath, JSON.stringify(row) + '\n');
-        rowWritten = true; // past this point the attempt is scored - a later throw (trace write, ref freeze) must not also append an error row
-        if (run.transcript)
-          writeFileNoFollow(join(vdir, 'traces', `${safeId}_rep${rep}.json`),
-            JSON.stringify(run.transcript, null, 2));
-        // For pairwise: on the baseline run, freeze the reference output once.
-        if (args.variant === 'baseline' && run.output != null
-            && !REF_EXTS.some(ext => lexists(join(refDir, safeId) + ext))) {
-          mkdirNoFollow(refDir);
-          writeFileNoFollow(join(refDir, safeId),
-            typeof run.output === 'string' ? run.output : JSON.stringify(run.output));
-        }
-        ok++;
-      } catch (e) {
-        fail++;
-        if (rowWritten) {
-          // The attempt scored; only a post-row write (trace, ref) failed. An error
-          // row here would double-count the billed usage under the budget rule.
-          eprint(`  [${args.variant}] ${c.id} rep${rep} scored, but a post-row write failed: ${e?.message || e}`);
-          continue;
-        }
-        // Failed attempts are data too - but they must not occupy the (case, rep)
-        // slot in results.jsonl, or resume would never re-run them.
-        appendFileNoFollow(errorsPath, JSON.stringify({
-          prompt_id: safeId, rep,
-          ...(safeId !== String(c.id) ? { original_id: String(c.id) } : {}),
-          failure_class: e?.failure_class ?? 'error',
-          error: String(e?.message || e),
-          retries: appRetry.count, judge_retries: judgeRetry.count,
-          // Billed-but-failed spend stays countable: when the app call completed
-          // before the failure (e.g. a served-model mismatch, a judge-stage
-          // ceiling), carry its identity and usage on the error row.
-          model: lastRun?.model, usage: lastRun?.usage,
-          latency_s: (Date.now() - t0) / 1000,
-        }) + '\n');
-        eprint(`  [${args.variant}] ${c.id} rep${rep} FAILED: ${e?.message || e}`);
+let next = 0
+let ok = 0
+let failed = 0
+async function worker() {
+  while (next < tasks.length) {
+    const { c, rep } = tasks[next++]
+    try {
+      const run = await runCase(c)
+      const row = {
+        id: c.id, rep, set: args.set, mode: args.mode, ...(args.config ? { config: JSON.parse(args.config) } : {}),
+        tags: c.snapshots ? (c.tags ?? ['typing']) : [c.category, c.kind],
+        grade: gradeCase(c, run),
+        enter_s: run.enterMs === undefined ? undefined : run.enterMs / 1000,
+        pause_s: run.pauseMs === undefined ? undefined : run.pauseMs / 1000,
+        calls: run.calls.length,
+        cost_usd: ledger.dollars(ledger.checkTotals('enter', run.calls)),
+        timed_out: run.timedOut,
+        output: run.output,
       }
+      fs.appendFileSync(resultsPath, JSON.stringify(row) + '\n')
+      fs.writeFileSync(path.join(out, 'traces', `${String(c.id).replace(/[^\w.-]/g, '_')}_rep${rep}.json`), JSON.stringify(run.transcript, null, 2))
+      ok++
+    } catch (err) {
+      failed++
+      fs.appendFileSync(errorsPath, JSON.stringify({ id: c.id, rep, error: String(err?.message ?? err) }) + '\n')
+      console.error(`  ${c.id} rep ${rep} failed: ${err?.message ?? err}`)
     }
   }
-  // One progress line every 30s (and to <vdir>/progress.txt) so "how far along
-  // is it?" is answerable from the background shell's output or one file read,
-  // without the orchestrator parsing results.jsonl mid-write. ETA is a plain
-  // rate extrapolation from this pass.
-  const t0 = Date.now();
-  const progress = () => {
-    const done = ok + fail, total = tasks.length;
-    const el = (Date.now() - t0) / 1000;
-    const eta = done ? Math.round((el / done) * (total - done)) : null;
-    const line = `[${args.variant}] ${done}/${total} done (${ok} ok, ${fail} failed), `
-      + `${Math.round(el)}s elapsed` + (eta != null ? `, ~${eta}s left` : '');
-    eprint(line);
-    try { writeFileNoFollow(join(vdir, 'progress.txt'), line + '\n'); } catch {}
-  };
-  const tick = setInterval(progress, 30_000);
-  workersStarted = true;
-  await Promise.all(Array.from({ length: Math.max(1, args.concurrency) }, worker));
-  clearInterval(tick); progress();
-  eprint(`[${args.variant}] done - ${ok} ok, ${fail} failed -> ${resultsPath}`);
-  await models.stop();
-  process.exit(fail ? 1 : 0);
 }
-
-// Anything main() throws prints as one sanitized line, not a raw stack. Before
-// the workers start it is a refusal (a planted link at _state.json or
-// results.jsonl, an lstat that fails, an error from loadCases) and exits 2 like
-// the preflight refusals. After they start, only a failed errors.jsonl append
-// gets here; rows may already be on disk, so say that and exit 1.
-let workersStarted = false;
-main().catch(e => {
-  const m = String(e?.message || e);
-  if (workersStarted) { eprint('stopped mid-run (rows already written are kept; re-run to resume): ' + m); process.exit(1); }
-  eprint(m.startsWith('refusing to ') ? m : 'refusing to run: ' + m);
-  process.exit(2);
-});
+const progress = () => console.error(`${ok + failed}/${tasks.length} done (${failed} failed)`)
+const tick = setInterval(progress, 30_000)
+await Promise.all(Array.from({ length: concurrency }, worker))
+clearInterval(tick)
+progress()
+await models.stop()
+process.exit(failed ? 1 : 0)

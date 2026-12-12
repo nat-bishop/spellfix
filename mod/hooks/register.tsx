@@ -3,24 +3,21 @@ import type { EngineInterface, PromptDecoration, Register, RenderChildren } from
 
 import type { Stage, Suggestion, View } from '../types'
 
-import { addToMemory, bare, describe, distinct, EFFORT, isCheckable, markOrCapitalOnly, MEMORY_TEMPLATE, MODEL, parseMemory, place, withEdits } from './core.mjs'
-import type { Edit, Fix, Memory } from './core.mjs'
-import { checkDraft, checkMessage } from './pipeline.mjs'
-import { draftChecks, stillStanding as standing } from './draft.mjs'
-import type { DraftCheck, DraftOpts } from './draft.mjs'
-import { speller } from './speller.mjs'
-import { addTotals, byDay, checkTotals, dollars, emptyTotals, summary, usd } from './ledger.mjs'
-import type { CheckKind, DayFile, Totals } from './ledger.mjs'
-import type { Call } from './pipeline.mjs'
-import { given, typedDraft } from './typed.mjs'
+import { addToMemory, bare, describe, distinct, EFFORT, isCheckable, markOrCapitalOnly, MEMORY_TEMPLATE, MODEL, parseMemory, place, withEdits } from './core'
+import type { Memory } from './core'
+import { draftChecks, stillStanding as standing } from './draft'
+import type { DraftCheck, DraftOpts } from './draft'
+import { addTotals, byDay, checkTotals, dollars, emptyTotals, summary, usd } from './ledger'
+import type { CheckKind, DayFile, Totals } from './ledger'
+import { checkDraft, checkMessage } from './pipeline'
+import type { Call, CheckResult } from './pipeline'
+import { given, typedDraft } from './typed'
 
 // How long typing must pause before the draft is checked.
 const PAUSE_MS = 700
-// Tab puts this line under the prompt; the person's note for the checker follows it.
-const NOTE_SEP = '\n✎ note for the checker: '
 const FRAMES = [...'⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏']
 // The keys while fixes show; the keys of the row start this far from its right end, whatever they say.
-const FIX_KEYS = '⏎ send fixed · tab note · esc ignore'
+const FIX_KEYS = '⏎ send fixed · esc ignore'
 const KEYS_WIDTH = FIX_KEYS.length
 
 /** What differs between a typo and its fix: the letters both share before and after, and the changed ones of each. */
@@ -45,23 +42,12 @@ const CHECKS = ['pauses', 'enter'] as const
 type Checks = (typeof CHECKS)[number]
 const isChecks = (v: unknown): v is Checks => (CHECKS as readonly unknown[]).includes(v)
 let checksAt: Checks = 'pauses'
-type Stats = {
-  checked: number
-  flagged: number
-  used: number
-  kept: number
-  noted: number
-  ms: number
-  cost: number
-}
-const NO_STATS: Stats = { checked: 0, flagged: 0, used: 0, kept: 0, noted: 0, ms: 0, cost: 0 }
-
-/** A finished check of one draft: the text it would send and where each change sits. */
-type Checked = { text: string; fixed: string; fixes: Fix[]; edits: Edit[]; ms: number }
+const NO_STATS = { checked: 0, flagged: 0, used: 0, kept: 0, ms: 0, cost: 0 }
+type Stats = typeof NO_STATS
 type MemoryFile = { path: string; raw: string; memory: Memory }
 
 // The one source of what the row above the prompt shows, and of what Enter does.
-const IDLE: View = { text: '', stage: 'idle', fixes: [], note: null, sendWhenDone: false, frame: 0 }
+const IDLE: View = { text: '', stage: 'idle', fixes: [], sendWhenDone: false, frame: 0 }
 const view = atom({ plugin: 'spellfix', key: 'view' } as const, IDLE)
 const setView = ($: EngineInterface, change: Partial<View>) => update($, view, v => ({ ...v, ...change }))
 
@@ -76,15 +62,15 @@ const placed = <F extends Suggestion>(text: string, fixes: readonly F[], leaveAl
 const denied = new Set<string>()
 const pair = (f: Suggestion) => `${f.wrong.toLowerCase()}\u0000${f.right.toLowerCase()}`
 
-/** draft.mjs's options for `text`: what was not typed, the memory's words, the fixes ignored. */
+/** draft.ts's options for `text`: what was not typed, the memory's words, the fixes ignored. */
 const draftOpts = (text: string, leaveAlone: readonly string[] = []): DraftOpts => ({ keep: given(drafts.maskOf(text)), leaveAlone, ignored: f => denied.has(pair(f)) })
-/** The fixes already shown that still stand in `text` (draft.mjs). */
+/** The fixes already shown that still stand in `text` (draft.ts). */
 const stillStanding = (text: string, fixes: readonly Suggestion[], leaveAlone: readonly string[] = []) => standing(text, fixes, draftOpts(text, leaveAlone))
 
 // The module's own state: a reload starts it over, which costs one check.
 let pause: ReturnType<EngineInterface['clock']['after']> | undefined
 let spinner: ReturnType<EngineInterface['clock']['every']> | undefined
-// The draft's checks at pauses and on Enter (draft.mjs, as the eval runs them).
+// The draft's checks at pauses and on Enter (draft.ts, as the eval runs them).
 const checks = draftChecks()
 // Whether a turn runs, as the row last heard: Esc then stops the turn, as ever.
 let isWorking = false
@@ -117,7 +103,6 @@ const LOOK: Record<Stage, Look> = {
   checking: { sign: '·' },
   clean: { sign: '✓', color: 'success' },
   fixes: { sign: '●', color: 'warning', keys: FIX_KEYS },
-  noting: { sign: '✎', color: 'suggestion', say: 'write a note for the checker in the box', keys: '⏎ check again · esc cancel' },
   failed: { sign: '!', color: 'warning', say: 'the checker did not answer', keys: '⏎ sends as typed' },
   ignored: { sign: '·', say: 'fixes ignored', keys: '⏎ sends as typed' },
 }
@@ -128,11 +113,11 @@ function rowWords(v: View) {
   return { look, say: v.stage === 'checking' && v.sendWhenDone ? 'sends when checked' : (look.say ?? ''), keys: look.keys ?? '' }
 }
 
-/** Whether the person sees the row for `v`: always, never, or (`fixes`) while it has words or a note to show. */
+/** Whether the person sees the row for `v`: always, never, or (`fixes`) while it has words to show. */
 function rowShows(v: View) {
   if (row !== 'fixes') return row === 'always'
   const { say, keys } = rowWords(v)
-  return Boolean(keys || say || v.note)
+  return Boolean(keys || say)
 }
 
 async function readStats($: EngineInterface): Promise<Stats> {
@@ -169,17 +154,12 @@ async function forget($: EngineInterface, word: string) {
 }
 
 /**
- * Checks `text` through the shared pipeline (the one the eval measures);
- * undefined when Haiku did not answer. Every change goes through applyFixes, so
- * protected spans and the words to leave alone are never changed, nor is `keep`
- * (what was not typed). `run`: checkDraft, or checkMessage for a chat's message.
+ * Checks `text` through the shared pipeline (the one the eval measures) and
+ * books what it cost; undefined when Haiku did not answer. `run`: checkDraft,
+ * or checkMessage for a chat's message.
  */
-async function check($: EngineInterface, text: string, opts: Omit<Parameters<DraftCheck<Checked>>[1], 'haikuReplies'> & { haikuReplies?: Map<string, unknown> }, run = checkDraft): Promise<Checked | undefined> {
-  const io = {
-    complete: (request: Parameters<EngineInterface['model']['complete']>[0]) => $.model.complete(request),
-    now: () => $.clock.now(),
-    speller,
-  }
+async function check($: EngineInterface, text: string, opts: Parameters<DraftCheck<CheckResult>>[1], run = checkDraft): Promise<CheckResult | undefined> {
+  const io = { complete: (request: Parameters<EngineInterface['model']['complete']>[0]) => $.model.complete(request), now: () => $.clock.now() }
   const result = await run(text, io, opts)
   const kind: CheckKind = opts.typing ? 'pause' : 'enter'
   later($, 'cost ledger', () => record($, kind, result.calls))
@@ -189,7 +169,7 @@ async function check($: EngineInterface, text: string, opts: Omit<Parameters<Dra
     return undefined
   }
   later($, 'counts', () => bump($, { checked: 1, ms: result.ms, cost: dollars(checkTotals(kind, result.calls)) }))
-  return { text, fixed: result.fixed, fixes: result.fixes, edits: result.edits, ms: result.ms }
+  return result
 }
 
 // What this session's checks cost today, written to its own day file
@@ -246,11 +226,8 @@ async function costSummary($: EngineInterface) {
   return `Spelling check cost (every session and profile, from ${dir}):\n\n${summary(byDay(files), today)}`
 }
 
-/** The options of a draft's check: what was not typed, the memory with the person's `note` for this message, the fixes ignored. */
-const checkOpts = (file: MemoryFile, text: string, note: string | null) => ({
-  ...draftOpts(text, file.memory.leaveAlone),
-  memory: note ? { ...file.memory, notes: [...file.memory.notes, `About this message, from the user: ${note}`] } : file.memory,
-})
+/** The options of a draft's check: what was not typed, the memory, the fixes ignored. */
+const checkOpts = (file: MemoryFile, text: string) => ({ ...draftOpts(text, file.memory.leaveAlone), memory: file.memory })
 
 /** Turns the row's spinner while the row for `v` shows. */
 function startSpinner($: EngineInterface, v: View) {
@@ -269,7 +246,6 @@ function stopSpinner() {
 async function runCheck($: EngineInterface, text: string) {
   pause?.cancel()
   pause = undefined
-  const note = (await read($, view)).note
   // The spinner only for a check that asks Haiku (about half a second), not one
   // answered from earlier checks. Fixes already shown stay, with the spinner beside them.
   const slow = $.clock.after(150, () => {
@@ -278,10 +254,10 @@ async function runCheck($: EngineInterface, text: string) {
       .catch(logFailure($, 'spinner'))
   })
   const file = await readMemory($)
-  let checked: Awaited<ReturnType<typeof checks.pause<Checked>>>
+  let checked: Awaited<ReturnType<typeof checks.pause<CheckResult>>>
   try {
     // The row is the latest check's answer; with none, what it showed still stands.
-    checked = await checks.pause((t, o) => check($, t, o), text, (await read($, view)).fixes, checkOpts(file, text, note))
+    checked = await checks.pause((t, o) => check($, t, o), text, (await read($, view)).fixes, checkOpts(file, text))
   } finally {
     slow.cancel()
     if (!checks.running && spinner) {
@@ -310,14 +286,9 @@ function checkWhenPaused($: EngineInterface, text: string) {
 }
 
 // In the box, nothing is inserted, so the draft never moves: each typo found
-// is highlighted where it stands (dimmer while a newer check is due), and the
-// note line is dim.
+// is highlighted where it stands (dimmer while a newer check is due).
 async function decorationsFor($: EngineInterface, text: string): Promise<PromptDecoration[]> {
   const v = await read($, view)
-  if (v.stage === 'noting') {
-    const at = text.indexOf(NOTE_SEP)
-    return at < 0 ? [] : [{ start: at, end: text.length, color: 'suggestion', italic: true }]
-  }
   if (!v.fixes.length || v.stage === 'ignored') return []
   const bg = v.stage === 'fixes' ? 'diffRemovedWord' : 'diffRemovedDimmed'
   return placed(text, v.fixes).map(ed => ({ start: ed.start, end: ed.end, backgroundColor: bg }))
@@ -333,21 +304,6 @@ async function repaint($: EngineInterface) {
   }
 }
 
-/**
- * What Claude reads beside a prompt sent with a note, and only then: what was
- * corrected, the note, and how to record it in the checker's memory.
- */
-async function noteContext($: EngineInterface, fixes: readonly Suggestion[], note: string) {
-  const path = `${await folder($)}/memory.md`
-  return [
-    fixes.length
-      ? `The user's spelling checker corrected the message above before it was sent: ${describe(fixes)}.`
-      : `The user's spelling checker found nothing to correct in the message above.`,
-    `The user left this note for the checker: ${note}`,
-    `If the note says how a word or name should be treated from now on, record it in ${path}: a word never to change as "- word" under "## Leave alone", any other guidance for the checker as "- ..." under "## Notes" (create the file with both headings if it is missing). Mention the spelling check only if it matters.`,
-  ].join('\n')
-}
-
 async function statusText($: EngineInterface) {
   const [on, stats, file] = await Promise.all([isOn($), readStats($), readMemory($)])
   const avg = stats.checked ? Math.round(stats.ms / stats.checked) : 0
@@ -356,7 +312,7 @@ async function statusText($: EngineInterface) {
     `Spelling check: ${on ? 'on' : 'off'} (Haiku ${MODEL}, effort ${EFFORT}).`,
     `${OPTIONS.checks.say(checksAt)} (/spellfix checks ${CHECKS.join(' | ')}, or /config).`,
     `${OPTIONS.row.say(row)} (/spellfix row ${ROWS.join(' | ')}, or /config).`,
-    `Checked ${stats.checked}, flagged ${stats.flagged}: sent fixed ${stats.used}, ignored ${stats.kept}, with a note ${stats.noted}.`,
+    `Checked ${stats.checked}, flagged ${stats.flagged}: sent fixed ${stats.used}, ignored ${stats.kept}.`,
     `Average check ${avg}ms, total cost ${usd(stats.cost)} in this profile (/spellfix cost: every profile, by day).`,
     `Memory ${file.path}: ${leaveAlone.length} words left alone, ${notes.length} notes.`,
     `Usage: /spellfix ${VERBS.join(' | ')}`,
@@ -388,17 +344,6 @@ export const register: Register = (on, options) => {
       description: 'Spelling check: on or off; at pauses or on Enter only; when the row shows; allow or forget a word; add a note; show memory or what it costs',
       argumentHint: `[${VERBS.join('|')}]`,
     })
-    // An earlier version kept its progress in the status line.
-    $.ui.status(undefined)
-    // The dictionary is built a moment after start, not during the first check
-    // (about a tenth of a second on this thread).
-    $.clock.after(1500, () => void speller())
-    // Words kept before the memory file existed move into it, once.
-    const old = await $.store.get('allowed')
-    if (Array.isArray(old) && old.length) {
-      for (const word of old) if (typeof word === 'string') await remember($, 'Leave alone', word)
-      await $.store.set('allowed', [])
-    }
     return next(e)
   })
 
@@ -451,7 +396,7 @@ export const register: Register = (on, options) => {
     const spinning = v.stage === 'checking' || (v.stage === 'fixes' && v.busy)
     const sign = spinning ? (FRAMES[v.frame % FRAMES.length] ?? '·') : look.sign
     const signColor = spinning ? 'suggestion' : look.color
-    const lead = `${sign} spelling${v.note ? ' ✎' : '  '}  `
+    const lead = `${sign} spelling    `
     const room = width - lead.length - KEYS_WIDTH - 2
     let middle: RenderChildren[] = []
     let used = 0
@@ -498,34 +443,11 @@ export const register: Register = (on, options) => {
     )
   })
 
-  // Keys at the prompt. Enter sends with the fixes the row shows, or, when the
-  // check of this draft has not settled, checks it first. Tab, while fixes are
-  // shown, opens a note for the checker; Esc ignores the fixes, or leaves the
-  // note. Keys bound to something else (completing a path, a newline, stopping
-  // a turn) do that.
-  on('ui.key', { component: 'Prompt', key: ['return', 'tab', 'escape'] }, async ($, e, next) => {
-    if (e.ctrl || e.meta || e.shift) return next(e)
-    if (e.action?.startsWith('autocomplete:') || (e.key === 'return' && e.action !== 'chat:submit')) return next(e)
-    const fail = logFailure($, e.key)
+  // Esc while fixes show ignores them. Esc bound to something else (closing a
+  // completion, stopping a turn) does that. Enter is prompt.submit's.
+  on('ui.key', { component: 'Prompt', key: 'escape' }, async ($, e, next) => {
+    if (e.ctrl || e.meta || e.shift || e.action?.startsWith('autocomplete:')) return next(e)
     const v = await read($, view)
-    if (e.key === 'return') {
-      if (v.stage === 'noting') {
-        void checkWithNote($).catch(fail)
-        return {}
-      }
-      // Enter always sends the person's own prompt; a check not yet settled finishes as it goes (prompt.submit).
-      return next(e)
-    }
-    if (e.key === 'tab') {
-      // With no row there is nowhere to show the note's keys: Tab stays Tab.
-      if (v.stage !== 'fixes' || !rowShows(v)) return next(e)
-      void startNote($).catch(fail)
-      return {}
-    }
-    if (v.stage === 'noting') {
-      void leaveNote($).catch(fail)
-      return {}
-    }
     if (v.stage === 'fixes' && !isWorking) {
       for (const f of v.fixes) denied.add(pair(f))
       await setView($, { stage: 'ignored' })
@@ -567,13 +489,12 @@ export const register: Register = (on, options) => {
       await update($, view, () => IDLE)
       return next(e)
     }
-    const context = async (fixes: readonly Suggestion[]) => (v.note ? [...(e.context ?? []), await noteContext($, fixes, v.note)] : e.context)
     // Fixes turned down (Esc): sent as typed, end mark included.
     if (v.text === e.text && (v.stage === 'ignored' || v.stage === 'failed')) {
       await update($, view, () => IDLE)
       // With no row, nothing said the check failed: the toast does.
       if (v.stage === 'failed' && !rowShows(v)) $.ui.toast('Spelling: no answer from the checker, sent as typed')
-      return next({ ...e, context: await context([]) })
+      return next(e)
     }
     // Enter's check: the message is finished, so unlike the checks at pauses it
     // settles the end mark and the last word. The row's spinner shows while it
@@ -582,30 +503,28 @@ export const register: Register = (on, options) => {
     // The fixes the row showed are sent as shown: Enter is "send fixed".
     const shown = v.stage === 'fixes' ? stillStanding(e.text, v.fixes, file.memory.leaveAlone) : []
     startSpinner($, await setView($, { text: e.text, stage: 'checking', sendWhenDone: true }))
-    let checked: Awaited<ReturnType<typeof checks.enter<Checked>>>
+    let checked: Awaited<ReturnType<typeof checks.enter<CheckResult>>>
     try {
       // Enter's answer for the text sent; with none, the fixes the row showed.
-      checked = await checks.enter((t, o) => check($, t, o), e.text, shown, checkOpts(file, e.text, v.text === e.text ? v.note : null))
+      checked = await checks.enter((t, o) => check($, t, o), e.text, shown, checkOpts(file, e.text))
     } finally {
       stopSpinner()
       await update($, view, () => IDLE)
     }
     if (!checked.result && !shown.length) {
       $.ui.toast('Spelling: no answer from the checker in time, sent as typed')
-      return next({ ...e, context: await context([]) })
+      return next(e)
     }
     const edits = placed(e.text, checked.fixes, file.memory.leaveAlone)
     const fixes = edits.map(ed => ({ wrong: e.text.slice(ed.start, ed.end), right: ed.right }))
-    if (!fixes.length) {
-      return next({ ...e, context: await context([]) })
-    }
+    if (!fixes.length) return next(e)
     // Only a capital or a mark after the word (an end mark, a comma): applied on Enter without a toast.
     // Fixes no row showed were not seen before Enter: the toast names each.
     const seen = rowShows(v) ? shown : []
     const unseen = fixes.filter(f => !seen.some(s => s.wrong === f.wrong && (s.right === f.right || bare(f.right) === bare(s.right))) && !markOrCapitalOnly(f))
     if (unseen.length) $.ui.toast(`Spelling fixed: ${describe(unseen)}`)
-    later($, 'Enter', () => bump($, { used: 1, ...(shown.length ? {} : { flagged: 1 }), ...(v.note ? { noted: 1 } : {}) }))
-    return next({ ...e, text: withEdits(e.text, edits), context: await context(fixes) })
+    later($, 'Enter', () => bump($, { used: 1, ...(shown.length ? {} : { flagged: 1 }) }))
+    return next({ ...e, text: withEdits(e.text, edits) })
   })
 }
 
@@ -632,11 +551,7 @@ async function fixedChatMessage($: EngineInterface, text: string) {
 async function afterEdit($: EngineInterface, text: string) {
   if ((await $.prompt.read()).text !== text) return
   const v = await read($, view)
-  if (v.stage === 'noting') {
-    if (text.includes(NOTE_SEP)) return repaint($)
-    // The note line was taken out: a plain draft again.
-    await setView($, { stage: 'idle' })
-  } else if (text === v.text) return repaint($)
+  if (text === v.text) return repaint($)
   const checkable = isCheckable(text) && !shellMode && !looksLikeShell(text) && hasTyped(text) && (await isOn($))
   // Fixes already found stay shown as typing goes on, while their word is still there.
   const kept = checkable ? stillStanding(text, v.fixes) : []
@@ -645,38 +560,9 @@ async function afterEdit($: EngineInterface, text: string) {
     // A clean draft stays marked clean while typing goes on, until the pause check.
     stage: !checkable ? 'idle' : kept.length ? 'fixes' : v.stage === 'clean' ? 'clean' : 'waiting',
     fixes: kept,
-    note: text.trim() ? v.note : null,
     sendWhenDone: false,
   })
   if (checkable && checksAt === 'pauses') checkWhenPaused($, text)
   else pause?.cancel()
   await repaint($)
-}
-
-/** Tab while fixes are shown: a line for the note goes under the prompt. */
-async function startNote($: EngineInterface) {
-  const v = await read($, view)
-  await setView($, { stage: 'noting' })
-  await $.prompt.fill({ text: v.text + NOTE_SEP + (v.note ?? '') })
-  await repaint($)
-}
-
-/** Esc while writing a note: the note line goes, the fixes come back. */
-async function leaveNote($: EngineInterface) {
-  const v = await read($, view)
-  await setView($, { stage: 'fixes' })
-  await $.prompt.fill({ text: v.text })
-  await repaint($)
-}
-
-/** Enter on a note: the note line goes, and the prompt is checked again with the note. */
-async function checkWithNote($: EngineInterface) {
-  const v = await read($, view)
-  const { text } = await $.prompt.read()
-  const at = text.indexOf(NOTE_SEP)
-  const prompt = at >= 0 ? text.slice(0, at) : v.text
-  const note = at >= 0 ? text.slice(at + NOTE_SEP.length).trim() : ''
-  await setView($, { text: prompt, stage: 'checking', note: note || v.note })
-  await $.prompt.fill({ text: prompt })
-  await runCheck($, prompt)
 }

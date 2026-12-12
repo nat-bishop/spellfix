@@ -8,18 +8,17 @@ export type Suggestion = { wrong: string; right: string; nth?: number }
 /**
  * Where the check of the draft stands, as the row above the prompt shows it:
  * `idle` (nothing to check), `waiting` (for typing to pause), `checking`,
- * `clean`, `fixes` (found, shown), `ignored` (Esc), `failed` (no answer),
- * `noting` (a note for the checker being written in the box).
+ * `clean`, `fixes` (found, shown), `ignored` (Esc), `failed` (no answer).
  */
-export type Stage = 'idle' | 'waiting' | 'checking' | 'clean' | 'fixes' | 'ignored' | 'failed' | 'noting'
+export type Stage = 'idle' | 'waiting' | 'checking' | 'clean' | 'fixes' | 'ignored' | 'failed'
 
 /**
  * The check of `text`: its stage, the fixes found (kept while still in the
- * draft, shown until a newer check settles), the person's note for the checker,
- * whether Enter is waiting on the check to send, whether a newer check runs
+ * draft, shown until a newer check settles), whether Enter is waiting on the
+ * check to send, whether a newer check runs
  * while fixes are shown (`busy`), and the spinner's frame.
  */
-export type View = { text: string; stage: Stage; fixes: Suggestion[]; note: string | null; sendWhenDone: boolean; busy?: boolean; frame: number }
+export type View = { text: string; stage: Stage; fixes: Suggestion[]; sendWhenDone: boolean; busy?: boolean; frame: number }
 
 declare module 'claude-code' {
   interface PluginState {
