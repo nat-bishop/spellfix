@@ -47,7 +47,7 @@ own, then compare the two folders.
 
 ## Figures
 
-0.10.0, 12 December 2026, `node eval/run-eval.mjs --set <set>` (with
+Measured on 0.10.0 (the same code as 1.0.0), 12 December 2026, `node eval/run-eval.mjs --set <set>` (with
 `--reps 2` for sets 3 and 4) and `node eval/compare.mjs`. The README quotes
 set 2. Haiku answers differently from run to run, so a set's exact share moves
 by a few points between runs, more on the small sets; Enter's wait moves with
