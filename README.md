@@ -16,7 +16,7 @@ a paste, dictation, or a message another program writes into the terminal.
 In a Claude Code session:
 
 ```
-/plugin install spellfix --marketplace nat-bishop/spellfix
+/plugin install spellfix --marketplace nathaniel-bishop/spellfix
 ```
 
 Answer `y` to add the marketplace. spellfix is a mod (a hooks module), so it
@@ -26,7 +26,7 @@ needs a Claude Code build with mods; it is tested on 2.1.345.
 <summary>Or paste this and let Claude Code set it up</summary>
 
 ```
-Install the spellfix plugin for me: run `claude plugin install spellfix --marketplace nat-bishop/spellfix`. Ask whether its row above the prompt should show always, only with fixes, or never, and save that as `row` with `claude plugin configure spellfix@spellfix --values-stdin`. Then tell me to run /reload-plugins.
+Install the spellfix plugin for me: run `claude plugin install spellfix --marketplace nathaniel-bishop/spellfix`. Ask whether its row above the prompt should show always, only with fixes, or never, and save that as `row` with `claude plugin configure spellfix@spellfix --values-stdin`. Then tell me to run /reload-plugins.
 ```
 
 </details>

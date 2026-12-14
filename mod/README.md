@@ -14,7 +14,7 @@ a paste, dictation, or a message another program writes into the terminal.
 In a Claude Code session:
 
 ```
-/plugin install spellfix --marketplace nat-bishop/spellfix
+/plugin install spellfix --marketplace nathaniel-bishop/spellfix
 ```
 
 Answer `y` to add the marketplace. spellfix is a mod (a hooks module), so it
@@ -24,7 +24,7 @@ needs a Claude Code build with mods; it is tested on 2.1.345.
 <summary>Or paste this and let Claude Code set it up</summary>
 
 ```
-Install the spellfix plugin for me: run `claude plugin install spellfix --marketplace nat-bishop/spellfix`. Ask whether its row above the prompt should show always, only with fixes, or never, and save that as `row` with `claude plugin configure spellfix@spellfix --values-stdin`. Then tell me to run /reload-plugins.
+Install the spellfix plugin for me: run `claude plugin install spellfix --marketplace nathaniel-bishop/spellfix`. Ask whether its row above the prompt should show always, only with fixes, or never, and save that as `row` with `claude plugin configure spellfix@spellfix --values-stdin`. Then tell me to run /reload-plugins.
 ```
 
 </details>
@@ -75,12 +75,12 @@ with only the fixes already shown.
 On the eval's 113 everyday prompts, typed with pauses as the mod checks them,
 it sent 83% exactly right, with 1.8 wrong changes per 100 prompts, and Enter
 waited 0.5 s for the middle prompt (1.2 s for the slowest tenth). Harder and
-much longer prompts score lower; [eval/README.md](https://github.com/nat-bishop/spellfix/blob/main/eval/README.md) has every
+much longer prompts score lower; [eval/README.md](https://github.com/nathaniel-bishop/spellfix/blob/main/eval/README.md) has every
 set. The mod was tuned on these prompts and on real ones that are not
 published, so they are not held out.
 
 The draft and your notes for the checker go to Anthropic; nothing goes anywhere
-else, and no prompt is kept on your machine. [PRIVACY.md](https://github.com/nat-bishop/spellfix/blob/main/PRIVACY.md) has the
+else, and no prompt is kept on your machine. [PRIVACY.md](https://github.com/nathaniel-bishop/spellfix/blob/main/PRIVACY.md) has the
 details.
 
 

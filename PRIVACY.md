@@ -38,4 +38,4 @@ To remove it all, uninstall the plugin (`/plugin`) and delete
 
 ## Questions
 
-Open an issue: https://github.com/nat-bishop/spellfix/issues
+Open an issue: https://github.com/nathaniel-bishop/spellfix/issues
