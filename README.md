@@ -64,12 +64,32 @@ The two settings are asked at install, and are in `/config` afterwards:
 - **Row**: `always` (default), `fixes` (only when there are fixes), or `never`
   (typos are still highlighted, and a toast names the fixes Enter made).
 
+## Keeping a typo on purpose
+
+Sometimes the typo is the point. Say a test fails on the misspelled word `teh`,
+and you type:
+
+```
+Why does teh fail this test?
+```
+
+spellfix highlights `teh`, and Enter would send "Why does the fail this test?".
+There are three ways to send what you meant:
+
+- **Esc, then Enter** sends this one prompt as you typed it.
+- **Quotes or backticks.** `Why does "teh" fail this test?` is sent unchanged,
+  because quoted text and code are left alone.
+- **`/spellfix allow teh`** never changes that word again, in any prompt.
+  `/spellfix forget teh` undoes it.
+
+Esc changes what Claude gets. The draft has already been checked by then, so
+Haiku has still read it.
+
 ## How it checks, and what leaves your machine
 
 Claude Haiku checks the draft when you pause and when you press Enter, through
 Claude Code's own model access, so there is no key to set up. On a subscription
-that counts toward your usage; at API prices it is about $0.0001 for a short
-prompt and $0.003 for a draft of several thousand characters. The
+that counts toward your usage; [What it costs](#what-it-costs) has the figures. The
 draft goes in pieces, and a piece already checked is not sent again, so Enter
 waits only for the piece you changed since. Pastes, fenced code blocks and lines
 quoted with `>` are not sent, unless they share a sentence with your own typing,
@@ -86,6 +106,24 @@ published, so they are not held out.
 The draft and your notes for the checker go to Anthropic; nothing goes anywhere
 else, and no prompt is kept on your machine. [PRIVACY.md](PRIVACY.md) has the
 details.
+
+## What it costs
+
+Very little: about 0.01% on top of what your prompts already use.
+
+- **Measured:** over three days of the author's own sessions (119 prompts), the
+  checks came to one part in 7,000 of those sessions' total usage. In the
+  sessions where a prompt got a single short reply, they were still under 0.1%.
+- **On a subscription** nothing extra is billed. The checks count toward your
+  usage limits, at that rate.
+- **With an API key** they are billed at Haiku's prices: about 3 cents per 100
+  prompts, so under $1 a month at 100 prompts a day. A very long draft costs
+  more, about a third of a cent for 5,000 characters.
+- **To spend less:** `/spellfix checks enter` checks once, on Enter. That costs
+  about a fifth less on one-line prompts and about a third as much on long
+  drafts.
+- **Your own figures:** `/spellfix cost` shows what the checks cost you, by day.
+  [eval/README.md](eval/README.md) has the cost of each eval set.
 
 ## Development
 
