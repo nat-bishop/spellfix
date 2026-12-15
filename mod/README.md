@@ -29,6 +29,15 @@ Install the spellfix plugin for me: run `claude plugin install spellfix --market
 
 </details>
 
+## Status
+
+- **Tested:** Claude Code 2.1.345 in a terminal on Windows 11, signed in with
+  a Claude subscription, on English prompts. The plugin's own tests also run
+  on Linux, macOS and Windows on every push.
+- **Not tested yet:** typing in a macOS or Linux terminal, the desktop app and
+  IDE extensions, sign-in with an API key or a cloud provider, and languages
+  other than English.
+
 ## Using it
 
 - **Enter** sends the prompt with the fixes.
