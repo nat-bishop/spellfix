@@ -81,6 +81,8 @@ There are three ways to send what you meant:
 Esc changes what Claude gets. The draft has already been checked by then, so
 Haiku has still read it.
 
+If spellfix earned a place in your terminal, a GitHub star helps others find it.
+
 ## How it checks, and what leaves your machine
 
 Claude Haiku checks the draft when you pause and when you press Enter, through
