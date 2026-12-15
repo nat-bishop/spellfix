@@ -2,7 +2,7 @@
 
 Fixes the typos in your Claude Code prompts before they're sent.
 
-![A prompt typed with three typos: each is highlighted when the typing pauses, and Enter sends the corrected prompt](docs/demo.gif)
+![Two prompts typed with typos. In the first, the typos are highlighted at a pause and Enter sends the fixed prompt. In the second, Esc ignores the fix and Enter sends the prompt as typed.](docs/demo.gif)
 
 Each typo is highlighted in the prompt box when you pause, and Enter sends the
 fixed text. A last word you may still be typing is checked on Enter. Code,
